@@ -1,93 +1,396 @@
-# sample-monitor-caching-bedrock
+# Bedrock Prompt-Cache Observability (async, log-based)
 
+Per-model, per-workspace, and **per-tenant** prompt-cache dashboards for Amazon
+Bedrock — built entirely from Bedrock's **model invocation logs**, with nothing
+in your request path.
 
+You keep calling Bedrock exactly as you do today. Bedrock logs every invocation;
+a Lambda reads those logs, computes cache metrics (hit rate, read/write tokens,
+request counts), and publishes them to CloudWatch. A second Lambda
+builds and refreshes the dashboard. Because it reads logs, it automatically
+covers **any model** — including ones released after you deploy — and **any
+tenant** — with zero code in the calling path.
 
-## Getting started
+---
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## How it flows
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.aws.dev/supreetq/sample-monitor-caching-bedrock.git
-git branch -M main
-git push -uf origin main
+  Tenant "acme"    ─┐
+  Tenant "globex"  ─┤  each Bedrock call tags the tenant:
+  Tenant "initech" ─┘      metadata={"tenant": "<id>"}   (OpenAI Responses path)
+  ...  (100s)              requestMetadata={"tenant":"<id>"} (Converse path)
+                                     │
+                                     ▼
+                    Bedrock model invocation logging
+                    (one shared CloudWatch log group)
+                    every call → top-level requestMetadata.tenant
+                                     │
+                                     ▼
+                    Lambda 1: bedrock_log_processor
+                    parses each record → computes hit rate, tokens, counts →
+                    publishes metrics dimensioned by ModelId / Workspace / Tenant
+                                     │
+                                     ▼
+                    CloudWatch Metrics  (namespace: Bedrock/PromptCaching)
+                                     │
+                                     ▼
+                    Lambda 2: dashboard_generator  (hourly)
+                    discovers models/workspaces/tenants → builds ONE dashboard
+                    with a Tenant dropdown that auto-populates
+                                     │
+                                     ▼
+                    CloudWatch Dashboard  +  optional Alarms
 ```
 
-## Integrate with your tools
+**Scales to hundreds of tenants without per-tenant configuration:** one log
+group, one processor Lambda, one dashboard. A new customer just starts sending
+their tenant tag and appears automatically — in the metrics and in the dropdown.
 
-* [Set up project integrations](https://gitlab.aws.dev/supreetq/sample-monitor-caching-bedrock/-/settings/integrations)
+---
 
-## Collaborate with your team
+## Prerequisites
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+- An **AWS account** with Amazon Bedrock enabled in your target Region, and
+  model access for the models you use (Claude, OpenAI GPT-5.6/6, Nova, etc.).
+- **Bedrock traffic** — you're already invoking models via `bedrock-runtime`
+  (Converse, InvokeModel, or the OpenAI-compatible Responses API on the runtime
+  endpoint). *Note: only `bedrock-runtime` traffic is logged — calls made solely
+  through the `bedrock-mantle` endpoint are not captured.*
+- **Bedrock model invocation logging — MUST be enabled, to CloudWatch Logs.**
+  This is the foundation of the whole solution: it's **OFF by default**, and
+  without it Bedrock writes no logs for the processor Lambda to read. Turn it on
+  in **deploy step 1** below (or Bedrock console → Settings → Model invocation
+  logging), with these choices:
+  - **Logging destination:** choose **"CloudWatch Logs only"** (or **"Both S3 and
+    CloudWatch Logs"**). Our processor attaches a CloudWatch Logs *subscription
+    filter*, so the logs must reach CloudWatch. **"S3 only" will NOT work** — there
+    is no log stream for the filter to trigger on.
+  - **Data types:** enable at least **Text** (that's where the token/usage data
+    lives). Image / Embedding / Video are not needed for cache metrics.
+- **Operator permissions (your own credentials).** Whoever runs the deploy needs
+  rights to create: a CloudWatch Logs log group, IAM roles + role policies, two
+  Lambda functions, a CloudWatch Logs subscription filter, an EventBridge rule,
+  and (optional) CloudWatch alarms + an SNS topic. We do **not** ship a policy for
+  this — it's your deploying identity (typically an admin or a scoped deploy role).
+- **Role policies we DO provide** (in this repo — attach these to the roles the
+  deploy creates; replace the `ACCOUNT_ID`/`REGION` placeholders first):
 
-## Test and Deploy
+  | File | Attached to | Purpose |
+  |------|-------------|---------|
+  | `iam_bedrock_logging_trust.json` | `BedrockInvocationLoggingRole` (trust) | lets **Bedrock** assume the role to write logs |
+  | `iam_bedrock_logging_policy.json` | `BedrockInvocationLoggingRole` (permissions) | write to the invocation log group |
+  | `iam_lambda_trust.json` | both Lambda roles (trust) | lets **Lambda** assume the role |
+  | `iam_lambda_policy.json` | `BedrockCacheLogProcessorRole` (permissions) | `cloudwatch:PutMetricData` + own logs |
+  | `iam_generator_policy.json` | `BedrockDashboardGeneratorRole` (permissions) | `ListMetrics` + `PutDashboard` + own logs |
 
-Use the built-in continuous integration in GitLab.
+  (The two `*_trust.json` files are **trust policies** — who may assume the role;
+  the three `*_policy.json` files are **permission policies** — what the role may
+  do at runtime. Deploy step 1–3 below shows exactly which file goes where.)
+- **Tooling:** AWS CLI v2 configured for the account/Region, and Python 3.11+
+  (only to package the Lambda zips and run the helper scripts).
+- **A tagging convention:** decide the `requestMetadata` key you'll use for
+  tenant (default here: `tenant`) and, optionally, one for workspace/team
+  (default: `team`).
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+---
 
-***
+## Files
 
-# Editing this README
+| File | Role |
+|------|------|
+| `bedrock_log_processor.py` | **Lambda 1.** Reads invocation logs → publishes cache metrics. |
+| `dashboard_generator.py`   | **Lambda 2** (and CLI). Builds/refreshes the dashboard from live metrics. |
+| `setup_alarms.py`          | Creates CloudWatch alarms (total requests, low hit rate) + SNS topic. |
+| `iam_*.json`               | IAM trust/permission policies for the roles below. |
+| `test_*.py`                | Unit tests for the Lambdas (run locally, no AWS needed). |
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+---
 
-## Suggestions for a good README
+## Deployment
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+Replace `ACCOUNT_ID` and `REGION` (examples use `us-east-2`). Run from this folder.
 
-## Name
-Choose a self-explaining name for your project.
+> The `iam_*.json` files use `ACCOUNT_ID` and `REGION` **placeholders** — do a
+> find-and-replace with your real values before running the commands below.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+### 1. Create the log group + enable Bedrock invocation logging
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+```bash
+aws logs create-log-group --log-group-name "/aws/bedrock/invocations" --region REGION
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+# Role Bedrock assumes to write logs (edit the JSONs to your account/region first)
+aws iam create-role --role-name BedrockInvocationLoggingRole \
+  --assume-role-policy-document file://iam_bedrock_logging_trust.json
+aws iam put-role-policy --role-name BedrockInvocationLoggingRole \
+  --policy-name WriteInvocationLogs --policy-document file://iam_bedrock_logging_policy.json
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+# Turn logging ON. The `cloudWatchConfig` block = "CloudWatch Logs" destination
+# (required for our subscription filter). `textDataDeliveryEnabled` = the "Text"
+# data type. To ALSO archive to S3 ("Both"), add an "s3Config" block — but
+# CloudWatch is the one this solution reads from; S3-only would NOT work.
+aws bedrock put-model-invocation-logging-configuration --region REGION \
+  --logging-config '{"cloudWatchConfig":{"logGroupName":"/aws/bedrock/invocations","roleArn":"arn:aws:iam::ACCOUNT_ID:role/BedrockInvocationLoggingRole"},"textDataDeliveryEnabled":true}'
+```
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+### 2. Deploy Lambda 1 — the log processor
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+```bash
+# Execution role: read its own logs + PutMetricData
+aws iam create-role --role-name BedrockCacheLogProcessorRole \
+  --assume-role-policy-document file://iam_lambda_trust.json
+aws iam put-role-policy --role-name BedrockCacheLogProcessorRole \
+  --policy-name ProcessorPermissions --policy-document file://iam_lambda_policy.json
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+# Package + create
+zip processor.zip bedrock_log_processor.py
+aws lambda create-function --function-name BedrockCacheLogProcessor \
+  --runtime python3.13 --handler bedrock_log_processor.lambda_handler \
+  --role arn:aws:iam::ACCOUNT_ID:role/BedrockCacheLogProcessorRole \
+  --zip-file fileb://processor.zip --timeout 60 --memory-size 256 --region REGION \
+  --environment "Variables={METRICS_NAMESPACE=Bedrock/PromptCaching,WORKSPACE_METADATA_KEY=team,TENANT_METADATA_KEY=tenant,REGION=REGION}"
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+# Let CloudWatch Logs invoke it, then subscribe the log group
+aws lambda add-permission --function-name BedrockCacheLogProcessor \
+  --statement-id AllowCWLogsInvoke --action lambda:InvokeFunction \
+  --principal logs.amazonaws.com \
+  --source-arn "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/bedrock/invocations:*" --region REGION
+aws logs put-subscription-filter --log-group-name "/aws/bedrock/invocations" \
+  --filter-name "ToCacheProcessor" --filter-pattern "" \
+  --destination-arn "arn:aws:lambda:REGION:ACCOUNT_ID:function:BedrockCacheLogProcessor" --region REGION
+```
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+### 3. Deploy Lambda 2 — the dashboard generator (self-refreshing)
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+```bash
+aws iam create-role --role-name BedrockDashboardGeneratorRole \
+  --assume-role-policy-document file://iam_lambda_trust.json
+aws iam put-role-policy --role-name BedrockDashboardGeneratorRole \
+  --policy-name GeneratorPermissions --policy-document file://iam_generator_policy.json
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+zip generator.zip dashboard_generator.py
+aws lambda create-function --function-name BedrockDashboardGenerator \
+  --runtime python3.13 --handler dashboard_generator.lambda_handler \
+  --role arn:aws:iam::ACCOUNT_ID:role/BedrockDashboardGeneratorRole \
+  --zip-file fileb://generator.zip --timeout 60 --memory-size 256 --region REGION \
+  --environment "Variables={REGION=REGION,DASHBOARD_NAME=BedrockPromptCache}"
 
-## License
-For open source projects, say how it is licensed.
+# Refresh hourly via EventBridge
+aws events put-rule --name BedrockDashboardHourly --schedule-expression "rate(1 hour)" --region REGION
+aws lambda add-permission --function-name BedrockDashboardGenerator \
+  --statement-id AllowEventBridgeInvoke --action lambda:InvokeFunction \
+  --principal events.amazonaws.com \
+  --source-arn "arn:aws:events:REGION:ACCOUNT_ID:rule/BedrockDashboardHourly" --region REGION
+aws events put-targets --rule BedrockDashboardHourly \
+  --targets "Id=1,Arn=arn:aws:lambda:REGION:ACCOUNT_ID:function:BedrockDashboardGenerator" --region REGION
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+# Build it once now (don't wait for the first hourly tick)
+aws lambda invoke --function-name BedrockDashboardGenerator --region REGION /dev/stdout
+```
+
+### 4. (Optional) Alarms
+
+```bash
+python setup_alarms.py --discover --request-threshold 1000 --hitrate-floor 50 \
+  --email you@example.com --region REGION --deploy
+```
+
+---
+
+## Tagging traffic per tenant (the ONE thing you add to calls)
+
+Add a tenant tag to each Bedrock call. Everything downstream is automatic.
+
+**OpenAI Responses path** (GPT-5.6 / GPT-6, via `bedrock-runtime`) — use the
+OpenAI-native `metadata` field. Bedrock copies it to top-level `requestMetadata`
+in the log, which the processor reads:
+
+```python
+client.responses.create(
+    model="us.openai.gpt-6-astra",
+    input=...,
+    metadata={"tenant": "acme-corp"},   # <-- verified: lands in requestMetadata
+)
+```
+
+**Converse path** (Claude, Nova, ...) — use the native `requestMetadata`
+parameter:
+
+```python
+client.converse(
+    modelId="us.anthropic.claude-haiku-4-5-20251001-v1:0",
+    messages=...,
+    requestMetadata={"tenant": "acme-corp"},
+)
+```
+
+Then filter the dashboard with the **Tenant** dropdown at the top. New tenants
+appear automatically as their first tagged calls are logged.
+
+> Enforce the tag in a shared client wrapper so no call site forgets it — an
+> untagged call still records metrics, just without a Tenant dimension.
+
+### How this scales to 100s or 1000s of customers
+
+The tenant ID is a **value in a tag, not a piece of infrastructure** — so scale
+is handled by data, not by deploying anything per customer. You **never** create
+a new Lambda, log group, dashboard, or config when a customer is added.
+
+**The `tenant` value is dynamic.** In practice you don't hardcode `"acme-corp"` —
+you pass whatever tenant identifier your app already has for the current request:
+
+```python
+# In your request handler, tenant_id comes from your auth/session/JWT/routing.
+def call_bedrock(tenant_id: str, user_input: str):
+    client.responses.create(
+        model="us.openai.gpt-6-astra",
+        input=user_input,
+        metadata={"tenant": tenant_id},   # same one line, any tenant value
+    )
+```
+
+**What happens as customers grow, step by step:**
+
+1. Customer #1 (`acme`) makes a call tagged `tenant=acme` → Bedrock logs it →
+   the processor publishes metrics under a `Tenant=acme` dimension → the
+   generator (next hourly run) sees `acme` and adds it to the dropdown.
+2. Customer #487 (`initech`) does the same the first time they call → a
+   `Tenant=initech` dimension appears → it shows up in the dropdown automatically.
+3. …and so on. **Discovery is automatic** — the generator Lambda enumerates every
+   `Tenant` value present in the metrics on each run, so the dashboard always
+   reflects your current customer set with zero manual updates.
+
+**One shared stack serves them all:** one log group, one processor Lambda, one
+generator Lambda, one dashboard. Adding the 1,000th customer costs you nothing
+operationally — they just start sending their tag.
+
+**What DOES grow with customer count (plan for these):**
+
+- **Custom-metric cost.** CloudWatch bills per unique metric = per unique
+  *dimension combination*. Each tenant adds its own `[Tenant]` and `[ModelId,
+  Tenant]` metric series. At 1,000s of tenants × models × the 6 metric names, the
+  custom-metric count (and bill) grows linearly — size it up front. If cost is a
+  concern at high cardinality, publish tenant metrics only for your top-N tenants,
+  or aggregate the long tail into an `"other"` bucket in the processor.
+- **The dropdown becomes unwieldy** past a few dozen tenants. At high scale, switch
+  from one dashboard-with-dropdown to **per-tenant dashboards** — the generator can
+  emit one dashboard per discovered tenant (e.g. `BedrockPromptCache-acme`) instead
+  of a single shared one. Same code path, just a config choice.
+- **No hard isolation.** All tenants' metrics share one account/namespace, so
+  anyone with CloudWatch read access sees all tenants. That's fine for *your*
+  internal view of your customers. If a tenant must see **only** their own data,
+  that requires namespace-per-tenant or account-per-tenant — a different model than
+  this shared-dimension approach.
+- **Tag hygiene at scale.** With many call sites/services, enforce the tag in one
+  shared client wrapper. An untagged call isn't lost — it just lands in the
+  un-tenanted rollup, which quietly under-reports a tenant.
+
+---
+
+## Metrics reference
+
+Namespace **`Bedrock/PromptCaching`**, published by the log processor:
+
+| Metric | Meaning |
+|--------|---------|
+| `CacheHitRate` | `cacheRead / (cacheRead + cacheWrite + uncachedInput)` × 100 |
+| `CacheReadInputTokens` / `CacheWriteInputTokens` | provider cache token counts |
+| `InputTokens` | non-cached (fresh) input tokens |
+| `OutputTokens` | generated tokens |
+| `RequestCount` | 1 per call; **Sum** = request volume |
+
+Each is published under `[ModelId]`, and — when tagged — also `[ModelId,
+Workspace]`, `[Tenant]`, and `[ModelId, Tenant]`, so you can group by model,
+workspace, or tenant without double-counting.
+
+**Raw vs. calculated:** Bedrock natively emits raw token *counts* (under
+`AWS/Bedrock`); this project computes the *rates and ratios* (hit rate, read
+ratio, reads-per-write, aggregates) that Bedrock does not provide.
+
+**Cost economics:** cache reads ≈ 90% cheaper than normal input; cache writes ≈
+1.25× normal input. Caching pays off once reads are ~20% of tokens through the
+cache (roughly a >12% hit rate at a 5-min TTL).
+
+---
+
+## Interpreting the metrics ("is that good or bad?")
+
+**Cache hit rate (%)** — `read / (read + write + uncached)`.
+- Break-even is ~**12–20%**; above that caching pays off. **~80% is strong.**
+- It won't be ~99% in practice: every new session starts **cold (0%, a write)**,
+  later calls are **warm (~99%, reads)**, so a healthy mix averages below 99%. A
+  flat 99% would actually suggest almost no new traffic.
+- **Below ~15%** → barely breaking even → check whether the cached prefix is changing between requests.
+- Note it's an average of per-call rates; for a rigorous ratio use **Cache read ratio**.
+
+**Cache reads per write** — `read tokens / write tokens`. **The cost metric.**
+- **> 1** means you read more than you write — the write-once/read-many payoff.
+  Healthy agentic/RAG workloads land around 5×–15×.
+- **~1 or below** → you're paying the 1.25× write premium without recouping it in
+  reads → caching may be *costing* you. This is where you catch wasteful caching.
+
+**Cache read / write token lines** — healthy shape is one **write spike** then
+repeated **reads** (a sawtooth). Repeated writes with few reads = the prefix keeps
+changing or expiring; check the prefix content and TTL.
+
+**Uncached input tokens** — the fresh part of each request. No absolute "good"
+value; watch the trend. Rising uncached input at flat request volume can mean
+prefixes stopped matching. `Total prompt tokens = Uncached + CacheRead + CacheWrite`.
+
+**Request count** — volume/context; also what the total-requests alarm watches.
+
+### If the hit rate is low: check what's in the cached prefix
+
+A cacheable request is a **contiguous prefix** in this order:
+**Model → Tools → System → Messages → (trailing user input)**. Any change to an
+earlier segment invalidates the cache for everything after it.
+
+| Segment | What it is | Common cause of unexpected misses |
+|---------|-----------|-----------------------------------|
+| **Model** | the model id/version | switching models between requests |
+| **Tools** | tool/function definitions | tools added, edited, or **serialized in a different order** |
+| **System** | system prompt + large static context | a timestamp or request ID injected into the prompt |
+| **Messages** | the conversation turns | earlier turns rewritten instead of appended |
+
+Tools and System are *supposed* to be stable — that's what makes them cacheable.
+If the hit rate stays low and writes stay high, compare a few consecutive request
+bodies in the invocation log group for these segments.
+
+> This solution reports *that* a workload is missing the cache (low hit rate,
+> high writes). It does not attribute *which* segment changed per request.
+
+---
+
+## Cleanup
+
+```bash
+aws bedrock delete-model-invocation-logging-configuration --region REGION
+aws logs delete-subscription-filter --log-group-name /aws/bedrock/invocations --filter-name ToCacheProcessor --region REGION
+aws lambda delete-function --function-name BedrockCacheLogProcessor --region REGION
+aws lambda delete-function --function-name BedrockDashboardGenerator --region REGION
+aws events remove-targets --rule BedrockDashboardHourly --ids 1 --region REGION
+aws events delete-rule --name BedrockDashboardHourly --region REGION
+aws logs delete-log-group --log-group-name /aws/bedrock/invocations --region REGION
+# then delete the two IAM roles + the BedrockInvocationLoggingRole, and any alarms/SNS topic
+# custom metrics are not deletable; they expire after ~15 months
+```
+
+---
+
+## Notes & caveats
+
+- **Region-scoped.** Metrics and dashboards live in one Region. For multi-Region
+  traffic, deploy per Region, or funnel all Regions' `PutMetricData` to one
+  "metrics home" Region (add a `Region` dimension to slice within it).
+- **Coverage.** `bedrock-runtime` calls are logged (incl. OpenAI Responses on the
+  runtime endpoint). Traffic sent only through `bedrock-mantle` is not.
+- **Cost at scale.** Every unique dimension combination (Model × Workspace ×
+  Tenant) is a separately-billed custom metric. With hundreds of tenants this
+  multiplies quickly — size it, and consider per-tenant dashboards instead of one
+  large dropdown.
+- **Isolation.** All tenants share one account/namespace — fine for an internal
+  view of your customers. Tenants needing to see only their own data require
+  namespace-per-tenant or account-per-tenant.
+- **Async, not real-time.** Metrics appear shortly after calls (log delivery +
+  Lambda), not synchronously. This plane measures; it does not serve cached
+  responses.

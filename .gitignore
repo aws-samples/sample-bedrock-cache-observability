@@ -1,0 +1,19 @@
+# Tooling / local
+.omni/
+.claude/
+.github/
+.cursor/
+.kiro/
+.agents/
+.env.omni
+.omni/collector.json
+__pycache__/
+*.pyc
+*.zip
+
+# Internal artifacts — not part of the published solution
+BLOG_DRAFT.md
+BLOG_SUBMISSION.md
+cost_model.py
+make_architecture.py
+architecture.png
