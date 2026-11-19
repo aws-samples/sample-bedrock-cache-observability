@@ -28,7 +28,7 @@ import argparse
 import json
 import os
 
-NAMESPACE = "Bedrock/PromptCaching"
+NAMESPACE = os.environ.get("METRICS_NAMESPACE", "Bedrock/PromptCaching")
 DEFAULT_REGION = os.environ.get("REGION", "us-east-2")
 DASHBOARD_NAME = os.environ.get("DASHBOARD_NAME", "BedrockPromptCacheHitRate")
 
@@ -354,7 +354,7 @@ def lambda_handler(event, context=None):
     if not models:
         return {"deployed": False, "reason": "no models found"}
     body = build_dashboard_body(models, workspaces, region, tenants=tenants)
-    msgs = deploy(body, region=region)
+    msgs = deploy(body, name=DASHBOARD_NAME, region=region)
     return {"deployed": True, "models": len(models),
             "workspaces": len(workspaces), "tenants": len(tenants),
             "warnings": msgs}

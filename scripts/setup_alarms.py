@@ -26,7 +26,7 @@ from __future__ import annotations
 import argparse
 import os
 
-NAMESPACE = "Bedrock/PromptCaching"
+NAMESPACE = os.environ.get("METRICS_NAMESPACE", "Bedrock/PromptCaching")
 DEFAULT_REGION = os.environ.get("REGION", "us-east-2")
 TOPIC_NAME = os.environ.get("ALARM_TOPIC_NAME", "BedrockCacheAlarms")
 

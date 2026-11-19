@@ -108,9 +108,20 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 │   ├── test_bedrock_log_processor.py
 │   └── test_dashboard_generator.py
 ├── scripts/
+│   ├── deploy.sh
 │   └── setup_alarms.py
+├── infra/
+│   ├── app.py
+│   ├── stack.py
+│   ├── config.py
+│   ├── config.example.json
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── handlers/
+│   └── README.md
 ├── policies/
 │   └── iam_*.json
+├── cdk.json
 ├── pyproject.toml
 ├── README.md
 ├── CONTRIBUTING.md
@@ -123,6 +134,8 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 | `src/bedrock_cache_monitor/dashboard_generator.py` | **Lambda 2** (and CLI). Builds/refreshes the dashboard from live metrics. |
 | `tests/` | Unit tests for the Lambdas (run locally, no AWS needed). |
 | `scripts/setup_alarms.py` | Creates CloudWatch alarms (total requests, low hit rate) + SNS topic. |
+| `scripts/deploy.sh` | Wrapper for CDK synthesis, preview, bootstrap, deployment, and cleanup. |
+| `infra/` | Python CDK stack, deployment configuration, and lifecycle handlers. |
 | `policies/` | IAM trust/permission policies for the roles below. |
 | `pyproject.toml` | Python package metadata, dependencies, and test configuration. |
 | `dist/` (generated, ignored) | Deployment archives created by the packaging commands below. |
@@ -150,7 +163,36 @@ python -m bedrock_cache_monitor.dashboard_generator --models a,b --workspaces x,
 
 ---
 
-## Deployment
+## Deployment with CDK (recommended)
+
+The CDK stack packages the Lambda code and manages the roles, subscription,
+dashboard lifecycle, refresh schedule, and optional alarms. It supports either
+creating Bedrock invocation logging or attaching to existing logging.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev,infra]'
+npm ci --prefix infra
+cp infra/config.example.json infra/config.local.json
+
+# Review the configuration first: the example explicitly enables managed logging.
+scripts/deploy.sh synth --config infra/config.local.json --region us-east-2 --profile sandbox
+scripts/deploy.sh bootstrap --config infra/config.local.json --region us-east-2 --profile sandbox
+scripts/deploy.sh diff --config infra/config.local.json --region us-east-2 --profile sandbox
+scripts/deploy.sh deploy --config infra/config.local.json --region us-east-2 --profile sandbox
+```
+
+If logging is already enabled, choose `existing` mode and its log group in the
+configuration file. Managed mode refuses to overwrite another logging
+configuration. The CDK installer does not require editing the sample policy
+JSON files.
+
+See [the CDK guide](infra/README.md) for configuration, updates, retained
+resources, and the opt-in AWS smoke test. Run `python -m pytest` for local
+checks; installing `.[infra]` also enables stack synthesis tests.
+
+## Manual deployment
 
 Replace `ACCOUNT_ID` and `REGION` (examples use `us-east-2`). Run from the
 repository root.
@@ -412,6 +454,12 @@ bodies in the invocation log group for these segments.
 ---
 
 ## Cleanup
+
+For a CDK deployment, use `scripts/deploy.sh destroy` with the same configuration,
+stack name, Region, and profile used to deploy. See [the CDK guide](infra/README.md#destroy)
+for retained resources and logging ownership.
+
+For a manual deployment:
 
 ```bash
 aws bedrock delete-model-invocation-logging-configuration --region REGION
