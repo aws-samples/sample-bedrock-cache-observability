@@ -1,0 +1,13 @@
+{
+  "logging_mode": "managed",
+  "log_group_name": null,
+  "metrics_namespace": "Bedrock/PromptCaching",
+  "workspace_metadata_key": "team",
+  "tenant_metadata_key": "tenant",
+  "log_retention_days": 30,
+  "refresh_minutes": 60,
+  "alarm_models": [],
+  "alert_email": null,
+  "request_threshold": 1000,
+  "hitrate_floor": 50
+}

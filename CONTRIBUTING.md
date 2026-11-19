@@ -24,6 +24,9 @@ report includes:
    python -m pip install -e ".[dev]"
    ```
 
+   For infrastructure changes, install `".[dev,infra]"` and run
+   `npm ci --prefix infra` to install the pinned CDK CLI.
+
 3. Make your change, and keep it focused on a single topic.
 4. Run the unit tests locally (they need no AWS access):
 
@@ -42,6 +45,10 @@ report includes:
   use `ACCOUNT_ID` and `REGION` placeholders; keep them that way.
 - Put runtime code in `src/bedrock_cache_monitor/`, unit tests in `tests/`,
   operational helpers in `scripts/`, and IAM policies in `policies/`.
+- Put CDK resources and deployment-only handlers in `infra/`, and pipeline
+  integration/smoke tests in `tests/integration/`.
+- Run infrastructure and SDK integration tests locally for deployment changes.
+  Live AWS smoke tests require the explicit flags documented in `infra/README.md`.
 - Keep generated deployment archives in `dist/`; it is ignored by Git.
 - Match the existing style, and update the README when behavior changes.
 

@@ -15,6 +15,10 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+cdk.out/
+cdk.context.json
+infra/config.local.json
+node_modules/
 
 # Internal artifacts — not part of the published solution
 BLOG_DRAFT.md
