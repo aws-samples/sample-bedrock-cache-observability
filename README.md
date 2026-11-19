@@ -78,41 +78,89 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 
   | File | Attached to | Purpose |
   |------|-------------|---------|
-  | `iam_bedrock_logging_trust.json` | `BedrockInvocationLoggingRole` (trust) | lets **Bedrock** assume the role to write logs |
-  | `iam_bedrock_logging_policy.json` | `BedrockInvocationLoggingRole` (permissions) | write to the invocation log group |
-  | `iam_lambda_trust.json` | both Lambda roles (trust) | lets **Lambda** assume the role |
-  | `iam_lambda_policy.json` | `BedrockCacheLogProcessorRole` (permissions) | `cloudwatch:PutMetricData` + own logs |
-  | `iam_generator_policy.json` | `BedrockDashboardGeneratorRole` (permissions) | `ListMetrics` + `PutDashboard` + own logs |
+  | `policies/iam_bedrock_logging_trust.json` | `BedrockInvocationLoggingRole` (trust) | lets **Bedrock** assume the role to write logs |
+  | `policies/iam_bedrock_logging_policy.json` | `BedrockInvocationLoggingRole` (permissions) | write to the invocation log group |
+  | `policies/iam_lambda_trust.json` | both Lambda roles (trust) | lets **Lambda** assume the role |
+  | `policies/iam_lambda_policy.json` | `BedrockCacheLogProcessorRole` (permissions) | `cloudwatch:PutMetricData` + own logs |
+  | `policies/iam_generator_policy.json` | `BedrockDashboardGeneratorRole` (permissions) | `ListMetrics` + `PutDashboard` + own logs |
 
   (The two `*_trust.json` files are **trust policies** — who may assume the role;
   the three `*_policy.json` files are **permission policies** — what the role may
   do at runtime. Deploy step 1–3 below shows exactly which file goes where.)
-- **Tooling:** AWS CLI v2 configured for the account/Region, and Python 3.11+
-  (only to package the Lambda zips and run the helper scripts).
+- **Tooling:** AWS CLI v2 configured for the account/Region, Python 3.11+
+  for local development and helper scripts, and `zip` to package the Lambdas.
 - **A tagging convention:** decide the `requestMetadata` key you'll use for
   tenant (default here: `tenant`) and, optionally, one for workspace/team
   (default: `team`).
 
 ---
 
-## Files
+## Repository layout
 
-| File | Role |
+```text
+.
+├── src/
+│   └── bedrock_cache_monitor/
+│       ├── __init__.py
+│       ├── bedrock_log_processor.py
+│       └── dashboard_generator.py
+├── tests/
+│   ├── test_bedrock_log_processor.py
+│   └── test_dashboard_generator.py
+├── scripts/
+│   └── setup_alarms.py
+├── policies/
+│   └── iam_*.json
+├── pyproject.toml
+├── README.md
+├── CONTRIBUTING.md
+└── LICENSE
+```
+
+| Path | Role |
 |------|------|
-| `bedrock_log_processor.py` | **Lambda 1.** Reads invocation logs → publishes cache metrics. |
-| `dashboard_generator.py`   | **Lambda 2** (and CLI). Builds/refreshes the dashboard from live metrics. |
-| `setup_alarms.py`          | Creates CloudWatch alarms (total requests, low hit rate) + SNS topic. |
-| `iam_*.json`               | IAM trust/permission policies for the roles below. |
-| `test_*.py`                | Unit tests for the Lambdas (run locally, no AWS needed). |
+| `src/bedrock_cache_monitor/bedrock_log_processor.py` | **Lambda 1.** Reads invocation logs → publishes cache metrics. |
+| `src/bedrock_cache_monitor/dashboard_generator.py` | **Lambda 2** (and CLI). Builds/refreshes the dashboard from live metrics. |
+| `tests/` | Unit tests for the Lambdas (run locally, no AWS needed). |
+| `scripts/setup_alarms.py` | Creates CloudWatch alarms (total requests, low hit rate) + SNS topic. |
+| `policies/` | IAM trust/permission policies for the roles below. |
+| `pyproject.toml` | Python package metadata, dependencies, and test configuration. |
+| `dist/` (generated, ignored) | Deployment archives created by the packaging commands below. |
+
+## Local development
+
+Run from the repository root:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+python -m pytest
+```
+
+The editable install makes the `src/` package importable and installs `boto3`
+for the helpers. For local use without the test tools, install with
+`python -m pip install -e .` instead.
+
+Build a dashboard locally without calling AWS:
+
+```bash
+python -m bedrock_cache_monitor.dashboard_generator --models a,b --workspaces x,y
+```
 
 ---
 
 ## Deployment
 
-Replace `ACCOUNT_ID` and `REGION` (examples use `us-east-2`). Run from this folder.
+Replace `ACCOUNT_ID` and `REGION` (examples use `us-east-2`). Run from the
+repository root.
 
-> The `iam_*.json` files use `ACCOUNT_ID` and `REGION` **placeholders** — do a
+> The `policies/iam_*.json` files use `ACCOUNT_ID` and `REGION` **placeholders** — do a
 > find-and-replace with your real values before running the commands below.
+
+The Lambda archives preserve the `bedrock_cache_monitor/` package directory.
+When updating an existing deployment, update its handler setting to the
+package-qualified name shown below along with its code archive.
 
 ### 1. Create the log group + enable Bedrock invocation logging
 
@@ -121,9 +169,9 @@ aws logs create-log-group --log-group-name "/aws/bedrock/invocations" --region R
 
 # Role Bedrock assumes to write logs (edit the JSONs to your account/region first)
 aws iam create-role --role-name BedrockInvocationLoggingRole \
-  --assume-role-policy-document file://iam_bedrock_logging_trust.json
+  --assume-role-policy-document file://policies/iam_bedrock_logging_trust.json
 aws iam put-role-policy --role-name BedrockInvocationLoggingRole \
-  --policy-name WriteInvocationLogs --policy-document file://iam_bedrock_logging_policy.json
+  --policy-name WriteInvocationLogs --policy-document file://policies/iam_bedrock_logging_policy.json
 
 # Turn logging ON. The `cloudWatchConfig` block = "CloudWatch Logs" destination
 # (required for our subscription filter). `textDataDeliveryEnabled` = the "Text"
@@ -138,16 +186,17 @@ aws bedrock put-model-invocation-logging-configuration --region REGION \
 ```bash
 # Execution role: read its own logs + PutMetricData
 aws iam create-role --role-name BedrockCacheLogProcessorRole \
-  --assume-role-policy-document file://iam_lambda_trust.json
+  --assume-role-policy-document file://policies/iam_lambda_trust.json
 aws iam put-role-policy --role-name BedrockCacheLogProcessorRole \
-  --policy-name ProcessorPermissions --policy-document file://iam_lambda_policy.json
+  --policy-name ProcessorPermissions --policy-document file://policies/iam_lambda_policy.json
 
 # Package + create
-zip processor.zip bedrock_log_processor.py
+mkdir -p dist
+(cd src && zip ../dist/processor.zip bedrock_cache_monitor/__init__.py bedrock_cache_monitor/bedrock_log_processor.py)
 aws lambda create-function --function-name BedrockCacheLogProcessor \
-  --runtime python3.13 --handler bedrock_log_processor.lambda_handler \
+  --runtime python3.13 --handler bedrock_cache_monitor.bedrock_log_processor.lambda_handler \
   --role arn:aws:iam::ACCOUNT_ID:role/BedrockCacheLogProcessorRole \
-  --zip-file fileb://processor.zip --timeout 60 --memory-size 256 --region REGION \
+  --zip-file fileb://dist/processor.zip --timeout 60 --memory-size 256 --region REGION \
   --environment "Variables={METRICS_NAMESPACE=Bedrock/PromptCaching,WORKSPACE_METADATA_KEY=team,TENANT_METADATA_KEY=tenant,REGION=REGION}"
 
 # Let CloudWatch Logs invoke it, then subscribe the log group
@@ -164,15 +213,16 @@ aws logs put-subscription-filter --log-group-name "/aws/bedrock/invocations" \
 
 ```bash
 aws iam create-role --role-name BedrockDashboardGeneratorRole \
-  --assume-role-policy-document file://iam_lambda_trust.json
+  --assume-role-policy-document file://policies/iam_lambda_trust.json
 aws iam put-role-policy --role-name BedrockDashboardGeneratorRole \
-  --policy-name GeneratorPermissions --policy-document file://iam_generator_policy.json
+  --policy-name GeneratorPermissions --policy-document file://policies/iam_generator_policy.json
 
-zip generator.zip dashboard_generator.py
+mkdir -p dist
+(cd src && zip ../dist/generator.zip bedrock_cache_monitor/__init__.py bedrock_cache_monitor/dashboard_generator.py)
 aws lambda create-function --function-name BedrockDashboardGenerator \
-  --runtime python3.13 --handler dashboard_generator.lambda_handler \
+  --runtime python3.13 --handler bedrock_cache_monitor.dashboard_generator.lambda_handler \
   --role arn:aws:iam::ACCOUNT_ID:role/BedrockDashboardGeneratorRole \
-  --zip-file fileb://generator.zip --timeout 60 --memory-size 256 --region REGION \
+  --zip-file fileb://dist/generator.zip --timeout 60 --memory-size 256 --region REGION \
   --environment "Variables={REGION=REGION,DASHBOARD_NAME=BedrockPromptCache}"
 
 # Refresh hourly via EventBridge
@@ -191,7 +241,7 @@ aws lambda invoke --function-name BedrockDashboardGenerator --region REGION /dev
 ### 4. (Optional) Alarms
 
 ```bash
-python setup_alarms.py --discover --request-threshold 1000 --hitrate-floor 50 \
+python scripts/setup_alarms.py --discover --request-threshold 1000 --hitrate-floor 50 \
   --email you@example.com --region REGION --deploy
 ```
 

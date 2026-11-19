@@ -4,7 +4,7 @@ import base64
 import gzip
 import json
 
-from bedrock_log_processor import (
+from bedrock_cache_monitor.bedrock_log_processor import (
     extract_cache_usage, compute_hit_rate, workspace_of,
     build_metric_data, iter_log_records, normalize_model_id,
 )

@@ -16,15 +16,22 @@ report includes:
 ## Submitting changes
 
 1. Create a branch from `main` for your change.
-2. Make your change, and keep it focused on a single topic.
-3. Run the unit tests locally (they need no AWS access):
+2. Set up a local environment from the repository root:
 
    ```bash
-   python test_bedrock_log_processor.py
-   python test_dashboard_generator.py
+   python3 -m venv .venv
+   source .venv/bin/activate
+   python -m pip install -e ".[dev]"
    ```
 
-4. Open a merge request against `main` with a clear description of what changed
+3. Make your change, and keep it focused on a single topic.
+4. Run the unit tests locally (they need no AWS access):
+
+   ```bash
+   python -m pytest
+   ```
+
+5. Open a merge request against `main` with a clear description of what changed
    and why.
 
 ## Guidelines
@@ -33,6 +40,9 @@ report includes:
   model-invocation request path.
 - Don't commit secrets, real account IDs, or customer data. The IAM policy files
   use `ACCOUNT_ID` and `REGION` placeholders; keep them that way.
+- Put runtime code in `src/bedrock_cache_monitor/`, unit tests in `tests/`,
+  operational helpers in `scripts/`, and IAM policies in `policies/`.
+- Keep generated deployment archives in `dist/`; it is ignored by Git.
 - Match the existing style, and update the README when behavior changes.
 
 ## Security

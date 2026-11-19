@@ -2,7 +2,7 @@
 
 import json
 
-from dashboard_generator import (
+from bedrock_cache_monitor.dashboard_generator import (
     build_dashboard_body, build_hit_rate_widget, build_read_write_widget,
     build_workspace_hit_rate_widget,
 )

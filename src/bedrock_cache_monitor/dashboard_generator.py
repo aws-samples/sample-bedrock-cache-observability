@@ -12,10 +12,10 @@ JSON. Two layers stay dynamic vs. the static file:
 
 Usage:
   - As a library:   build_dashboard_body(models, workspaces, region) -> dict
-  - As a CLI:       python dashboard_generator.py --deploy
-                    python dashboard_generator.py --discover --deploy
-                    python dashboard_generator.py --models a,b --workspaces x,y
-  - As a Lambda:    handler `dashboard_generator.lambda_handler`
+  - As a CLI:       python -m bedrock_cache_monitor.dashboard_generator --deploy
+                    python -m bedrock_cache_monitor.dashboard_generator --discover --deploy
+                    python -m bedrock_cache_monitor.dashboard_generator --models a,b --workspaces x,y
+  - As a Lambda:    handler `bedrock_cache_monitor.dashboard_generator.lambda_handler`
                     (discovers models/workspaces from metrics, then put_dashboard)
 
 The generator is pure/testable: build_* functions take plain data and return

@@ -26,7 +26,8 @@ IMPORTANT COVERAGE LIMITATION (per AWS docs):
   digs them out; it degrades to 0 when a model/response omits them.
 
 Deploy as a Lambda with a CloudWatch Logs subscription on your Bedrock
-invocation log group. Handler: `bedrock_log_processor.lambda_handler`.
+invocation log group.
+Handler: `bedrock_cache_monitor.bedrock_log_processor.lambda_handler`.
 Env: METRICS_NAMESPACE (default Bedrock/PromptCaching), WORKSPACE_METADATA_KEY
 (default "team"), REGION.
 
