@@ -13,8 +13,8 @@ expression that sums RequestCount across a provided list of models. For hit
 rate we alarm per model (one alarm per model), which is the standard pattern.
 
 Usage:
-  python setup_alarms.py --discover --request-threshold 1000 --hitrate-floor 50
-  python setup_alarms.py --models a,b --email you@example.com --deploy
+  python scripts/setup_alarms.py --discover --request-threshold 1000 --hitrate-floor 50
+  python scripts/setup_alarms.py --models a,b --email you@example.com --deploy
 
 Without --deploy it prints what it would create (dry run).
 
