@@ -1,7 +1,6 @@
 # Tooling / local
 .omni/
 .claude/
-.github/
 .cursor/
 .kiro/
 .agents/

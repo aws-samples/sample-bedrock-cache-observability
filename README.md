@@ -11,6 +11,13 @@ builds and refreshes the dashboard. Because it reads logs, it automatically
 covers **any model** — including ones released after you deploy — and **any
 tenant** — with zero code in the calling path.
 
+> **Sample code for non-production use.** This repository provides demonstration
+> code, not an AWS service or a supported product. It is provided "AS IS" under
+> the [LICENSE](LICENSE). Review the code and IAM policies before running it with
+> your credentials, and try it in a non-production AWS account first. You are
+> responsible for reviewing its security, data handling, and costs before use.
+> See [SECURITY.md](SECURITY.md) for reporting potential vulnerabilities.
+
 ---
 
 ## How it flows
@@ -99,6 +106,9 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── tests.yml
 ├── src/
 │   └── bedrock_cache_monitor/
 │       ├── __init__.py
@@ -125,6 +135,9 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 ├── pyproject.toml
 ├── README.md
 ├── CONTRIBUTING.md
+├── CODE_OF_CONDUCT.md
+├── SECURITY.md
+├── NOTICE
 └── LICENSE
 ```
 
@@ -154,6 +167,10 @@ python -m pytest
 The editable install makes the `src/` package importable and installs `boto3`
 for the helpers. For local use without the test tools, install with
 `python -m pip install -e .` instead.
+
+GitHub Actions runs the tests on pushes and pull requests, installing
+`.[dev,infra]` to include the CDK synthesis checks. The live AWS smoke test
+requires a separate explicit opt-in and does not run in this workflow.
 
 Build a dashboard locally without calling AWS:
 
