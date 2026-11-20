@@ -118,6 +118,7 @@ infrastructure updates preserve the generated charts.
 | `metrics_namespace` | `Bedrock/PromptCaching` | Shared by the processor, generator, and stack alarms. Use a separate namespace for smoke stacks. Allows letters, digits, `_`, `.`, `/`, and `-`, up to 255 characters; `AWS/` is reserved. |
 | `workspace_metadata_key` | `team` | Invocation metadata key used for workspace metrics. |
 | `tenant_metadata_key` | `tenant` | Invocation metadata key used for tenant metrics. |
+| `max_dimension_values` | 100 | Integer 0–1000: separate caps on distinct Workspace and Tenant values per processor execution environment. Set 0 for model aggregates only. |
 | `log_retention_days` | 30 | Retention for newly created log groups; choices: 1, 7, 14, 30, 90, 365. Existing groups are unchanged. |
 | `refresh_minutes` | 60 | Dashboard schedule, from 1 to 1440 minutes. |
 | `alarm_models` | [] | Explicit model IDs to alarm on, up to 10; an empty list creates no alarms or SNS topic. |
@@ -137,6 +138,17 @@ Dashboard discovery remains dynamic. Stack alarms cover the configured
 `scripts/setup_alarms.py` helper is still available for operator-managed alarms;
 set `METRICS_NAMESPACE` when using it with a custom namespace. Do not use it to
 manage the same alarms as the CDK stack.
+
+`max_dimension_values` becomes the processor's `MAX_DIMENSION_VALUES` environment
+variable. Valid tags are admitted in first-seen order across models, with
+separate Workspace/Tenant sets retained across warm invocations. New values
+beyond a full cap omit only their tag's metric schemas; model aggregates and the
+other admitted tag's metrics remain. Known values continue to publish, and
+values are never evicted or merged into a catch-all tenant. Cold starts and
+concurrent execution environments each have independent caps, so this setting
+does not bound account-wide cardinality or spending. See the
+[validator, cap scope, and overflow behavior](../README.md#dimension-cardinality-cap)
+and [cost guidance](../README.md#notes--caveats) before choosing a value.
 
 ### Customer-managed encryption for invocation logs
 

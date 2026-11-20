@@ -29,7 +29,8 @@ Deploy as a Lambda with a CloudWatch Logs subscription on your Bedrock
 invocation log group.
 Handler: `bedrock_cache_monitor.bedrock_log_processor.lambda_handler`.
 Env: METRICS_NAMESPACE (default Bedrock/PromptCaching), WORKSPACE_METADATA_KEY
-(default "team"), REGION.
+(default "team"), TENANT_METADATA_KEY (default "tenant"), MAX_DIMENSION_VALUES
+(default 100, separate Workspace/Tenant caps per execution environment), REGION.
 
 Requires: boto3 (provided by the Lambda runtime).
 """
@@ -61,6 +62,47 @@ def _dimension_value(value) -> str | None:
     if isinstance(value, str) and DIMENSION_VALUE_PATTERN.fullmatch(value):
         return value
     return None
+
+
+def _max_dimension_values() -> int:
+    """Validate manual deployment configuration before any metrics are sent."""
+    message = "MAX_DIMENSION_VALUES must be an integer between 0 and 1000."
+    try:
+        limit = int(os.environ.get("MAX_DIMENSION_VALUES", "100"))
+    except ValueError:
+        raise ValueError(message) from None
+    if not 0 <= limit <= 1000:
+        raise ValueError(message)
+    return limit
+
+
+class _DimensionValueLimiter:
+    """Admit first-seen valid identifiers, without eviction or tenant merging."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.values: dict[str, set[str]] = {"Workspace": set(), "Tenant": set()}
+        self.overflowed: set[str] = set()
+
+    def admit(self, dimension: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        seen = self.values[dimension]
+        if value in seen:
+            return value
+        if len(seen) >= self.limit:
+            if dimension not in self.overflowed:
+                logger.warning("Dimension cap reached: dimension=%s limit=%d; omitting new values.",
+                               dimension, self.limit)
+                self.overflowed.add(dimension)
+            return None
+        seen.add(value)
+        return value
+
+
+# Survives warm invocations; each new execution environment has its own empty cap.
+# Never evict values: doing so would allow unlimited churn within this environment.
+_DIMENSION_LIMITER = _DimensionValueLimiter(_max_dimension_values())
 
 
 def _safe_int(value) -> int:
@@ -151,7 +193,8 @@ def build_metric_data(record: dict, namespace_hint: str | None = None) -> list[d
     """Turn one log record into PutMetricData entries.
 
     Publishes six metrics under the [ModelId], [ModelId, Workspace], [Tenant],
-    and [ModelId, Tenant] dimension sets (see _fan_out_dimensions).
+    and [ModelId, Tenant] dimension sets (see _fan_out_dimensions). Invalid or
+    over-cap tags omit their schemas; the model aggregate always remains.
     """
     model_id = normalize_model_id(record.get("modelId"))
     if not model_id:
@@ -159,8 +202,8 @@ def build_metric_data(record: dict, namespace_hint: str | None = None) -> list[d
 
     usage = extract_cache_usage(record)
     hit_rate = compute_hit_rate(usage)
-    workspace = workspace_of(record)
-    tenant = tenant_of(record)
+    workspace = _DIMENSION_LIMITER.admit("Workspace", workspace_of(record))
+    tenant = _DIMENSION_LIMITER.admit("Tenant", tenant_of(record))
 
     values = {
         "CacheHitRate": (hit_rate, "Percent"),
