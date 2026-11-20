@@ -221,6 +221,11 @@ configuration file. Managed mode refuses to overwrite another logging
 configuration. The CDK installer does not require editing the sample policy
 JSON files.
 
+For sensitive prompt/response content in managed mode, consider setting
+`kms_key_arn` to a customer-managed symmetric KMS key. Configure its key policy
+before deploying; see the [encryption guide](infra/README.md#customer-managed-encryption-for-invocation-logs).
+The default is null. Existing-mode encryption is configured by the log group's owner.
+
 See [the CDK guide](infra/README.md) for configuration, updates, retained
 resources, and the opt-in AWS smoke test. Run `python -m pytest` for local
 checks; installing `.[infra]` also enables stack synthesis tests.

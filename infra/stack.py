@@ -9,6 +9,7 @@ from aws_cdk import (
     aws_events as events,
     aws_events_targets as targets,
     aws_iam as iam,
+    aws_kms as kms,
     aws_lambda as lambda_,
     aws_logs as logs,
     aws_logs_destinations as destinations,
@@ -49,12 +50,37 @@ class BedrockCacheStack(Stack):
             )
             logging_role = None
         else:
+            invocation_key = (
+                kms.Key.from_key_arn(self, "InvocationLogsKey", config.kms_key_arn)
+                if config.kms_key_arn else None
+            )
             invocation_logs = logs.LogGroup(
                 self, "InvocationLogs",
                 log_group_name=config.log_group_name or f"/aws/bedrock/{self.stack_name}/invocations",
                 retention=RETENTION[config.log_retention_days],
                 removal_policy=RemovalPolicy.RETAIN,
+                encryption_key=invocation_key,
             )
+            logging_statements = [iam.PolicyStatement(
+                actions=["logs:CreateLogStream", "logs:PutLogEvents"],
+                resources=[self.format_arn(
+                    service="logs", resource="log-group",
+                    resource_name=f"{invocation_logs.log_group_name}:log-stream:*",
+                    arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                )],
+            )]
+            if invocation_key:
+                # The key owner must also permit CloudWatch Logs in the key policy.
+                logging_statements.append(iam.PolicyStatement(
+                    actions=[
+                        "kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*",
+                        "kms:GenerateDataKey*", "kms:Describe*",
+                    ],
+                    resources=[invocation_key.key_arn],
+                    conditions={"StringEquals": {
+                        "kms:ViaService": f"logs.{self.region}.{self.url_suffix}",
+                    }},
+                ))
             logging_role = iam.Role(
                 self, "BedrockLoggingRole",
                 assumed_by=iam.ServicePrincipal(
@@ -67,14 +93,7 @@ class BedrockCacheStack(Stack):
                     },
                 ),
                 inline_policies={
-                    "InvocationLogs": iam.PolicyDocument(statements=[iam.PolicyStatement(
-                        actions=["logs:CreateLogStream", "logs:PutLogEvents"],
-                        resources=[self.format_arn(
-                            service="logs", resource="log-group",
-                            resource_name=f"{invocation_logs.log_group_name}:log-stream:*",
-                            arn_format=ArnFormat.COLON_RESOURCE_NAME,
-                        )],
-                    )]),
+                    "InvocationLogs": iam.PolicyDocument(statements=logging_statements),
                 },
             )
             # Retaining both keeps an externally modified logging configuration usable.

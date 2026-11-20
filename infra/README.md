@@ -114,6 +114,7 @@ infrastructure updates preserve the generated charts.
 |-----|---------|---------|
 | `logging_mode` | `existing` | `managed` or `existing`, as described above; the JSON example also uses `existing`. |
 | `log_group_name` | null | Managed: derive a name from the stack. Existing: `/aws/bedrock/invocations`. |
+| `kms_key_arn` | null | Optional existing customer-managed KMS key ARN for the managed invocation log group. Key IDs and alias ARNs are rejected. Requires `managed` mode; existing-group encryption is configured separately by its owner. |
 | `metrics_namespace` | `Bedrock/PromptCaching` | Shared by the processor, generator, and stack alarms. Use a separate namespace for smoke stacks. Allows letters, digits, `_`, `.`, `/`, and `-`, up to 255 characters; `AWS/` is reserved. |
 | `workspace_metadata_key` | `team` | Invocation metadata key used for workspace metrics. |
 | `tenant_metadata_key` | `tenant` | Invocation metadata key used for tenant metrics. |
@@ -136,6 +137,81 @@ Dashboard discovery remains dynamic. Stack alarms cover the configured
 `scripts/setup_alarms.py` helper is still available for operator-managed alarms;
 set `METRICS_NAMESPACE` when using it with a custom namespace. Do not use it to
 manage the same alarms as the CDK stack.
+
+### Customer-managed encryption for invocation logs
+
+CloudWatch Logs encrypts log data at rest by default. For sensitive prompts and
+model responses, consider a customer-managed KMS key when your policy requires
+control over key access, lifecycle, or audit. To use one with this stack, select
+`managed` mode and set `kms_key_arn` in your local configuration:
+
+```json
+{
+  "logging_mode": "managed",
+  "kms_key_arn": "arn:aws:kms:REGION:ACCOUNT_ID:key/KEY_ID"
+}
+```
+
+Replace the placeholders with your key's actual ARN. The key must already exist,
+be enabled, support symmetric encryption, and be in the deployment Region.
+Single-Region and multi-Region key ARNs are accepted; use the local replica ARN
+for a multi-Region key. Configuration validation checks ARN syntax, not the
+key's existence, type, state, or permissions.
+
+Before deployment, have the key owner add this statement to the **existing key
+policy**, preserving its administration and IAM-delegation statements:
+
+```json
+{
+  "Sid": "AllowInvocationLogEncryption",
+  "Effect": "Allow",
+  "Principal": {
+    "Service": "logs.REGION.amazonaws.com"
+  },
+  "Action": [
+    "kms:Encrypt",
+    "kms:Decrypt",
+    "kms:ReEncrypt*",
+    "kms:GenerateDataKey*",
+    "kms:Describe*"
+  ],
+  "Resource": "*",
+  "Condition": {
+    "ArnEquals": {
+      "kms:EncryptionContext:aws:logs:arn": "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/bedrock/STACK_NAME/invocations"
+    }
+  }
+}
+```
+
+Use the deployment Region, account, and stack name. If `log_group_name` is set,
+substitute that exact group name in the encryption-context ARN, without a `:*`
+suffix. Adjust the ARN partition and regional service-principal DNS suffix for
+other AWS partitions. In a key policy, `Resource: "*"` refers to the key whose
+policy contains the statement; the condition limits use to this log group.
+
+The CloudFormation deployment role also needs `kms:DescribeKey` on the key to
+create or update the encrypted group. The stack gives the managed Bedrock
+logging role inline KMS read/write permissions scoped to this key and
+`kms:ViaService = logs.<region>.<dns-suffix>`; the key policy must allow the
+account's IAM delegation for those permissions to work. Grant approved log
+readers or other writers the required KMS permissions via CloudWatch Logs as
+well. See the
+[CloudWatch Logs KMS permissions guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html#cmk-permissions)
+for caller permissions. Missing service-principal or caller permissions can
+block deployment or log delivery.
+
+The stack imports the key by ARN; it does not create a key or edit its policy.
+Only the managed invocation log group receives this key, not the Lambda or
+provider log groups. With `kms_key_arn: null`, default CloudWatch Logs encryption
+is unchanged. In `existing` mode, have the group owner configure encryption
+outside this stack; supplying a key in that mode fails validation.
+
+Associating or changing a key affects newly ingested data, not older events;
+an association change can take up to five minutes. Keep previous keys enabled
+and preserve decrypt permissions for retained events. Removing the key setting
+does not decrypt older events, and destroying the stack does not delete the
+imported key or the retained invocation log group.
 
 ## Tests
 
@@ -196,6 +272,10 @@ group **and its full prompts and model responses**. Destroying the stack does
 not delete that content. The managed Bedrock logging role, including its embedded
 log-write policy, is retained too, so preserved logging can still write to its
 destination.
+
+An imported customer-managed KMS key is also outside the stack's lifecycle.
+Keep it enabled and preserve decrypt permissions while retained invocation logs
+need to remain readable.
 
 If the content should be removed, record the `InvocationLogGroupName` stack
 output before destroy. Coordinate with the log group's owner and affected

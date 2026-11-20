@@ -1,6 +1,7 @@
 {
   "logging_mode": "existing",
   "log_group_name": null,
+  "kms_key_arn": null,
   "metrics_namespace": "Bedrock/PromptCaching",
   "workspace_metadata_key": "team",
   "tenant_metadata_key": "tenant",
