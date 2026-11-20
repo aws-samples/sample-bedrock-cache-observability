@@ -110,7 +110,7 @@ class BedrockCacheStack(Stack):
         )
         self.processor = self._function(
             "Processor", "bedrock_cache_monitor.bedrock_log_processor.lambda_handler",
-            runtime_code, runtime_env,
+            runtime_code, {**runtime_env, "MAX_DIMENSION_VALUES": str(config.max_dimension_values)},
         )
         self.processor.add_to_role_policy(iam.PolicyStatement(
             actions=["cloudwatch:PutMetricData"], resources=["*"],

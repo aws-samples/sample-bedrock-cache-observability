@@ -199,6 +199,18 @@ def test_no_key_preserves_default_log_encryption(tmp_path, mode):
     assert "kms:" not in json.dumps(result.to_json())
 
 
+@pytest.mark.parametrize("limit", [0, 2, 1000])
+def test_dimension_value_cap_is_configured_on_the_processor(tmp_path, limit):
+    result = template(tmp_path, max_dimension_values=limit)
+    for function in result.find_resources("AWS::Lambda::Function").values():
+        properties = function["Properties"]
+        environment = properties.get("Environment", {}).get("Variables", {})
+        if properties["Handler"] == "bedrock_cache_monitor.bedrock_log_processor.lambda_handler":
+            assert environment["MAX_DIMENSION_VALUES"] == str(limit)
+        else:
+            assert "MAX_DIMENSION_VALUES" not in environment
+
+
 def test_optional_alarms_use_only_model_rollups(tmp_path):
     result = template(tmp_path, alarm_models=["model-a", "model-b"],
                       alert_email="operator@example.com")

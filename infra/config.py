@@ -22,6 +22,7 @@ class DeploymentConfig:
     metrics_namespace: str = "Bedrock/PromptCaching"
     workspace_metadata_key: str = "team"
     tenant_metadata_key: str = "tenant"
+    max_dimension_values: int = 100
     log_retention_days: int = 30
     refresh_minutes: int = 60
     alarm_models: tuple[str, ...] = ()
@@ -50,6 +51,8 @@ class DeploymentConfig:
         if (not re.fullmatch(r"[A-Za-z0-9_./-]{1,255}", self.metrics_namespace)
                 or self.metrics_namespace.startswith("AWS/")):
             raise ValueError("metrics_namespace must use <=255 letters, digits, _, ., /, or - and not start with AWS/.")
+        if type(self.max_dimension_values) is not int or not 0 <= self.max_dimension_values <= 1000:
+            raise ValueError("max_dimension_values must be an integer between 0 and 1000.")
         if type(self.log_retention_days) is not int or self.log_retention_days not in RETENTION_DAYS:
             raise ValueError(f"log_retention_days must be one of {sorted(RETENTION_DAYS)}.")
         if type(self.refresh_minutes) is not int or not 1 <= self.refresh_minutes <= 1440:

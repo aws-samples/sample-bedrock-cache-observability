@@ -16,6 +16,15 @@ policies before running it with your credentials, and try it in a non-production
 AWS account first. Assess security, data handling, and costs for your intended use.
 The sample is provided "AS IS" under the [LICENSE](LICENSE).
 
+Workspace and Tenant tags can be influenced by callers. The
+[dimension validator and cardinality cap](README.md#dimension-cardinality-cap)
+limit accepted identifiers and new tag values per processor execution
+environment, retaining model aggregates on overflow. Cold starts and concurrent
+environments admit independent sets; this is not an account-wide metric or
+spending limit. Use trusted, stable metadata and enforce an approved tag set
+at a trusted boundary when required. See the
+[custom-metric billing and retention caveat](README.md#notes--caveats).
+
 ## Invocation logging and sensitive data
 
 **Managed logging changes the account-wide Bedrock invocation logging setting

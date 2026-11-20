@@ -81,3 +81,25 @@ def test_existing_configuration_rejects_an_ignored_key_setting():
 @pytest.mark.parametrize("mode", ["managed", "existing"])
 def test_customer_managed_key_is_optional(mode):
     assert DeploymentConfig(logging_mode=mode).kms_key_arn is None
+
+
+@pytest.mark.parametrize("limit", [0, 1, 1000])
+def test_dimension_value_cap_configuration_loads(tmp_path, limit):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"max_dimension_values": limit}))
+    assert DeploymentConfig.from_file(path).max_dimension_values == limit
+
+
+@pytest.mark.parametrize("limit", [None, True, False, -1, 1001, 1.5, "100", [], {}])
+def test_dimension_value_cap_rejects_invalid_configuration(limit):
+    with pytest.raises(ValueError, match="max_dimension_values must be an integer"):
+        DeploymentConfig(max_dimension_values=limit)
+
+
+def test_dimension_value_cap_defaults_match_the_runtime(monkeypatch):
+    from bedrock_cache_monitor import bedrock_log_processor as processor
+
+    monkeypatch.delenv("MAX_DIMENSION_VALUES", raising=False)
+    example = DeploymentConfig.from_file("infra/config.example.json")
+    assert example.max_dimension_values == DeploymentConfig().max_dimension_values == 100
+    assert processor._max_dimension_values() == example.max_dimension_values

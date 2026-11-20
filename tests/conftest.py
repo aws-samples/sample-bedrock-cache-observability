@@ -3,6 +3,14 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def isolate_processor_dimension_admission(monkeypatch):
+    """Each test gets a fresh environment; calls within a test share warm state."""
+    from bedrock_cache_monitor import bedrock_log_processor as processor
+
+    monkeypatch.setattr(processor, "_DIMENSION_LIMITER", processor._DimensionValueLimiter(100))
+
+
 def pytest_addoption(parser):
     parser.addoption("--run-aws-smoke", action="store_true",
                      help="Allow the smoke test to write synthetic logs and refresh a deployed dashboard.")

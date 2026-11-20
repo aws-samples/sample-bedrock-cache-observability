@@ -300,7 +300,7 @@ aws lambda create-function --function-name BedrockCacheLogProcessor \
   --runtime python3.13 --handler bedrock_cache_monitor.bedrock_log_processor.lambda_handler \
   --role arn:aws:iam::ACCOUNT_ID:role/BedrockCacheLogProcessorRole \
   --zip-file fileb://dist/processor.zip --timeout 60 --memory-size 256 --region REGION \
-  --environment "Variables={METRICS_NAMESPACE=Bedrock/PromptCaching,WORKSPACE_METADATA_KEY=team,TENANT_METADATA_KEY=tenant,REGION=REGION}"
+  --environment "Variables={METRICS_NAMESPACE=Bedrock/PromptCaching,WORKSPACE_METADATA_KEY=team,TENANT_METADATA_KEY=tenant,MAX_DIMENSION_VALUES=100,REGION=REGION}"
 
 # Let CloudWatch Logs invoke it, then subscribe the log group
 aws lambda add-permission --function-name BedrockCacheLogProcessor \
@@ -378,7 +378,8 @@ client.converse(
 ```
 
 Then filter the dashboard with the **Tenant** dropdown at the top. New tenants
-appear automatically as their first tagged calls are logged.
+appear after their valid tags pass the processor's cardinality cap and their
+metrics are discovered.
 
 > Enforce the tag in a shared client wrapper so no call site forgets it — an
 > untagged call still records metrics, just without a Tenant dimension.
@@ -395,11 +396,42 @@ code and datapoint count, skips that chunk, and attempts the remaining chunks.
 Its `datapoints` result counts successfully published data only. Check these
 warnings when investigating missing metrics.
 
+### Dimension cardinality cap
+
+After the [tag validation](#tagging-traffic-per-tenant-the-one-thing-you-add-to-calls)
+above, the processor admits at most `max_dimension_values` distinct Workspace
+values and, independently, that many Tenant values **per Lambda execution
+environment**. CDK defaults to 100 for each dimension and accepts integers
+0–1000. For manual deployment, set the processor's `MAX_DIMENSION_VALUES`
+environment variable to the same range; it defaults to 100 and invalid settings
+fail initialization. Set the value to 0 to publish only model aggregates.
+
+The first valid values observed are admitted across all models. Admission state
+persists across warm invocations with no eviction or time-based reset. At the
+cap, previously admitted values continue to publish normally. A new Workspace
+value omits `[ModelId, Workspace]`; a new Tenant value omits both `[Tenant]`
+and `[ModelId, Tenant]`. Each record still contributes all six `[ModelId]`
+aggregate metrics and any other admitted tag's metrics. Invalid tags do not
+consume slots, and overflow values are never merged into an `"other"` tenant.
+The processor warns once per overflowing dimension per execution environment,
+logging only the dimension name and cap.
+
+Cold starts begin with empty state, and concurrent execution environments have
+independent caps. Repeated invocations in one warm environment share its cap,
+but new environments can admit additional values over time. Different
+environments can admit different sets, so a tenant's detail can be partial.
+The cap bounds local state and local tag admission; it does not bound the
+account's total metric series, the ModelId count, or spending. Callers who
+generate many valid identifiers can fill available slots before legitimate
+tenants arrive. Use trusted, stable tags and a centrally enforced allow-list
+when a fixed approved set is required. See the [cost caveat](#notes--caveats).
+
 ### How this scales to 100s or 1000s of customers
 
 The tenant ID is a **value in a tag, not a piece of infrastructure** — so scale
-is handled by data, not by deploying anything per customer. You **never** create
-a new Lambda, log group, dashboard, or config when a customer is added.
+is handled by data, not by deploying anything per customer. A customer does not
+require a separate Lambda, log group, or dashboard. Choose the
+[cardinality cap](#dimension-cardinality-cap) for the detail you need.
 
 **The `tenant` value is dynamic.** In practice you don't hardcode `"acme-corp"` —
 you pass whatever tenant identifier your app already has for the current request:
@@ -417,38 +449,40 @@ def call_bedrock(tenant_id: str, user_input: str):
 **What happens as customers grow, step by step:**
 
 1. Customer #1 (`acme`) makes a call tagged `tenant=acme` → Bedrock logs it →
-   the processor publishes metrics under a `Tenant=acme` dimension → the
-   generator (next hourly run) sees `acme` and adds it to the dropdown.
-2. Customer #487 (`initech`) does the same the first time they call → a
-   `Tenant=initech` dimension appears → it shows up in the dropdown automatically.
-3. …and so on. **Discovery is automatic** — the generator Lambda enumerates every
-   `Tenant` value present in the metrics on each run, so the dashboard always
-   reflects your current customer set with zero manual updates.
+   if the tag is valid and admitted, the processor publishes metrics under a
+   `Tenant=acme` dimension → the generator (next hourly run) sees `acme` and adds
+   it to the dropdown.
+2. Another customer (`initech`) does the same → if its tag is admitted, a
+   `Tenant=initech` dimension appears and is discovered automatically.
+3. Once an environment's Tenant cap is full, a new customer's calls contribute
+   model aggregates and any admitted Workspace metrics, without tenant detail.
+   The generator discovers the published Tenant values, including values from
+   previous execution environments; the dropdown is not a complete tenant roster.
 
 **One shared stack serves them all:** one log group, one processor Lambda, one
-generator Lambda, one dashboard. Adding the 1,000th customer costs you nothing
-operationally — they just start sending their tag.
+generator Lambda, one dashboard. Adding customers can increase metric series
+and processing/log volume; review the costs and cap before expanding traffic.
 
 **What DOES grow with customer count (plan for these):**
 
-- **Custom-metric cost.** CloudWatch bills per unique metric = per unique
-  *dimension combination*. Each tenant adds its own `[Tenant]` and `[ModelId,
-  Tenant]` metric series. At 1,000s of tenants × models × the 6 metric names, the
-  custom-metric count (and bill) grows linearly — size it up front. If cost is a
-  concern at high cardinality, publish tenant metrics only for your top-N tenants,
-  or aggregate the long tail into an `"other"` bucket in the processor.
+- **Custom-metric cost.** Caller-influenced metadata can create new billable
+  series even when every identifier is syntactically valid. The
+  [dimension cap](#dimension-cardinality-cap) drops new tag schemas on overflow
+  while preserving aggregates; it has no account-wide spending guarantee.
+  Review the [billing and retention caveat](#notes--caveats) and enforce an
+  approved tag set at a trusted boundary when necessary.
 - **The dropdown becomes unwieldy** past a few dozen tenants. At high scale, switch
-  from one dashboard-with-dropdown to **per-tenant dashboards** — the generator can
-  emit one dashboard per discovered tenant (e.g. `BedrockPromptCache-acme`) instead
-  of a single shared one. Same code path, just a config choice.
+  to **per-tenant dashboards** by extending the generator. This sample currently
+  creates one shared dashboard. Splitting dashboards does not reduce published
+  metric cardinality.
 - **No hard isolation.** All tenants' metrics share one account/namespace, so
   anyone with CloudWatch read access sees all tenants. That's fine for *your*
   internal view of your customers. If a tenant must see **only** their own data,
   that requires namespace-per-tenant or account-per-tenant — a different model than
   this shared-dimension approach.
 - **Tag hygiene at scale.** With many call sites/services, enforce the tag in one
-  shared client wrapper. An untagged call isn't lost — it just lands in the
-  un-tenanted rollup, which quietly under-reports a tenant.
+  trusted shared client wrapper. Calls with missing, invalid, or over-cap tags
+  remain in model aggregates but under-report tenant/workspace detail.
 
 ---
 
@@ -559,8 +593,11 @@ aws events remove-targets --rule BedrockDashboardHourly --ids 1 --region REGION
 aws events delete-rule --name BedrockDashboardHourly --region REGION
 aws logs delete-log-group --log-group-name /aws/bedrock/invocations --region REGION
 # then delete the two IAM roles + the BedrockInvocationLoggingRole, and any alarms/SNS topic
-# custom metrics are not deletable; they expire after ~15 months
 ```
+
+Previously published custom metrics cannot be explicitly deleted. Stopping
+publication leaves their datapoints to expire under CloudWatch's retention
+schedule; see the [billing and retention caveat](#notes--caveats).
 
 ---
 
@@ -571,10 +608,25 @@ aws logs delete-log-group --log-group-name /aws/bedrock/invocations --region REG
   "metrics home" Region (add a `Region` dimension to slice within it).
 - **Coverage.** `bedrock-runtime` calls are logged (incl. OpenAI Responses on the
   runtime endpoint). Traffic sent only through `bedrock-mantle` is not.
-- **Cost at scale.** Every unique dimension combination (Model × Workspace ×
-  Tenant) is a separately-billed custom metric. With hundreds of tenants this
-  multiplies quickly — size it, and consider per-tenant dashboards instead of one
-  large dropdown.
+- **Cost at scale.** For each of the six metric names, CloudWatch treats a unique
+  namespace and dimension combination as a separate custom metric. This sample
+  emits `[ModelId]`, `[ModelId, Workspace]`, `[Tenant]`, and `[ModelId, Tenant]`;
+  it does not emit a combined ModelId/Workspace/Tenant schema. Caller-influenced
+  `requestMetadata` can create many distinct values accidentally or
+  adversarially. The [validator and cardinality cap](#dimension-cardinality-cap)
+  reject unsafe tags and drop new over-cap tag schemas while keeping model
+  aggregates, but cold starts, concurrency, and additional ModelId values can
+  still increase total series. Changing dashboard layout does not reduce that
+  publication cost. CloudWatch custom metrics cannot be explicitly deleted;
+  their stored data expires under the
+  [retention schedule](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html#metrics-retention),
+  with aggregated datapoints retained for up to 15 months. Retention does not
+  mean ongoing metric charges for that whole period:
+  [custom metrics are prorated hourly and metered only when sent](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_billing.html).
+  Stop publication to stop creating new datapoints; logs, Lambda, API, and
+  dashboard charges are separate. Check
+  [current regional pricing](https://aws.amazon.com/cloudwatch/pricing/) and
+  monitor usage rather than treating this cap as a budget limit.
 - **Isolation.** All tenants share one account/namespace — fine for an internal
   view of your customers. Tenants needing to see only their own data require
   namespace-per-tenant or account-per-tenant.
