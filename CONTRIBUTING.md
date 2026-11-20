@@ -3,6 +3,10 @@
 Thanks for your interest in contributing. This document explains how to propose
 changes to this repository.
 
+## Code of conduct
+
+Contributors must follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Reporting issues
 
 Use the repository's issue tracker to report bugs or request enhancements.
@@ -55,7 +59,7 @@ report includes:
 ## Security
 
 If you discover a potential security issue, do not open a public issue. Report
-it through your organization's security reporting process.
+it privately using the [security reporting instructions](SECURITY.md).
 
 ## License
 
