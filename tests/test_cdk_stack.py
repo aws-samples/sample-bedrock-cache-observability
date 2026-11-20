@@ -1,6 +1,7 @@
 """Check deployable wiring and ownership, without an AWS account."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -21,6 +22,68 @@ def template(tmp_path, **config):
 def statements(result):
     for policy in result.find_resources("AWS::IAM::Policy").values():
         yield from policy["Properties"]["PolicyDocument"]["Statement"]
+
+
+def cloudwatch_grants(policy_statements):
+    """Compare grants independently of statement grouping and CDK ARN tokens."""
+    grants = set()
+    for statement in policy_statements:
+        actions = statement["Action"]
+        if isinstance(actions, str):
+            actions = [actions]
+        resources = statement["Resource"]
+        if isinstance(resources, (str, dict)):
+            resources = [resources]
+        condition = json.dumps(statement.get("Condition", {}), sort_keys=True)
+        for action in actions:
+            if action != "*" and not action.startswith("cloudwatch:"):
+                continue
+            for resource in resources:
+                if isinstance(resource, dict):
+                    separator, parts = resource["Fn::Join"]
+                    resource = separator.join(
+                        "aws" if part == {"Ref": "AWS::Partition"} else part
+                        for part in parts
+                    )
+                grants.add((statement["Effect"], action, resource, condition))
+    return grants
+
+
+@pytest.mark.parametrize("filename,handler", [
+    ("iam_lambda_policy.json", "bedrock_log_processor"),
+    ("iam_generator_policy.json", "dashboard_generator"),
+])
+@pytest.mark.parametrize("metrics_namespace", [None, "Review/PromptCache"])
+def test_manual_cloudwatch_permissions_match_the_corresponding_cdk_role(
+    tmp_path, filename, handler, metrics_namespace,
+):
+    config = {} if metrics_namespace is None else {"metrics_namespace": metrics_namespace}
+    result = template(tmp_path, **config)
+    resources = result.to_json()["Resources"]
+    function = next(
+        resource["Properties"] for resource in result.find_resources("AWS::Lambda::Function").values()
+        if resource["Properties"]["Handler"] == f"bedrock_cache_monitor.{handler}.lambda_handler"
+    )
+    role_id = function["Role"]["Fn::GetAtt"][0]
+    role_statements = list(
+        statement
+        for policy in result.find_resources("AWS::IAM::Policy").values()
+        if {"Ref": role_id} in policy["Properties"]["Roles"]
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+    )
+    for policy in resources[role_id]["Properties"].get("Policies", []):
+        role_statements.extend(policy["PolicyDocument"]["Statement"])
+    dashboard_name = next(
+        resource["Properties"]["Environment"]["Variables"]["DASHBOARD_NAME"]
+        for resource in result.find_resources("AWS::Lambda::Function").values()
+        if resource["Properties"]["Handler"] == "bedrock_cache_monitor.dashboard_generator.lambda_handler"
+    )
+    manual = (Path(__file__).resolve().parents[1] / "policies" / filename).read_text()
+    manual = manual.replace("ACCOUNT_ID", "111111111111").replace("REGION", "us-east-2")
+    manual = manual.replace("DASHBOARD_NAME", dashboard_name)
+    if metrics_namespace is not None:
+        manual = manual.replace("Bedrock/PromptCaching", metrics_namespace)
+    assert cloudwatch_grants(json.loads(manual)["Statement"]) == cloudwatch_grants(role_statements)
 
 
 def test_managed_stack_wires_the_log_pipeline_and_schedule(tmp_path):
