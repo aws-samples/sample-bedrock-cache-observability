@@ -114,14 +114,15 @@ Edit `infra/config.local.json` before deploying:
   `log_group_name` as null to create a log group. Choose `log_retention_days`
   for your retention policy; the default is 30 days.
 
-> **Account-wide prompt logging:** `managed` mode enables full prompt and
-> response logging for supported calls across the account in the selected
-> Region, including other workloads. Complete the
-> [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data)
-> before enabling it.
-
 Preview and deploy with the CDK wrapper. Bootstrap is needed once per
 account/Region:
+
+> **Account-wide prompt logging:** `managed` mode changes the account-wide
+> Bedrock invocation logging setting for the selected Region. It captures full
+> prompts and model responses from supported calls, including traffic outside
+> this workload and potentially sensitive content. Complete the
+> [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data),
+> including retention, log-read access, and encryption, before enabling it.
 
 ```bash
 scripts/deploy.sh synth --config infra/config.local.json --region us-east-2 --profile sandbox

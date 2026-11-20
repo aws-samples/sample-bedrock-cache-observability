@@ -25,13 +25,14 @@ def assert_logging_disclosure(text):
         assert phrase in text, f"Logging disclosure is missing {phrase!r}"
 
 
-@pytest.mark.parametrize("heading", [
-    "## Deployment with CDK (recommended)",
-    "### 1. Create the log group + enable Bedrock invocation logging",
+@pytest.mark.parametrize("heading,first_command", [
+    ("## Quickstart", "scripts/deploy.sh synth"),
+    ("### 1. Create the log group + enable Bedrock invocation logging",
+     "aws logs create-log-group"),
 ])
-def test_readme_discloses_logging_scope_immediately_before_deployment(heading):
+def test_readme_discloses_logging_scope_immediately_before_deployment(heading, first_command):
     deployment = section("README.md", heading)
-    before_commands, separator, _ = deployment.partition("```bash")
+    before_commands, separator, _ = deployment.partition(f"```bash\n{first_command}")
     assert separator, "Deployment commands are missing"
     disclosure = before_commands.strip().rsplit("\n\n", 1)[-1]
     assert_logging_disclosure(disclosure)
