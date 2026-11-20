@@ -8,12 +8,17 @@ import re
 
 
 RETENTION_DAYS = {1, 7, 14, 30, 90, 365}
+KMS_KEY_ARN = (
+    r"arn:aws(?:-[a-z0-9-]+)?:kms:[a-z0-9]+(?:-[a-z0-9]+)+-[0-9]+:[0-9]{12}:key/"
+    r"(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})"
+)
 
 
 @dataclass(frozen=True)
 class DeploymentConfig:
     logging_mode: str = "existing"
     log_group_name: str | None = None
+    kms_key_arn: str | None = None
     metrics_namespace: str = "Bedrock/PromptCaching"
     workspace_metadata_key: str = "team"
     tenant_metadata_key: str = "tenant"
@@ -33,6 +38,11 @@ class DeploymentConfig:
             or self.log_group_name.startswith("aws/")
         ):
             raise ValueError("log_group_name must be a valid CloudWatch log group name.")
+        if self.kms_key_arn is not None:
+            if not isinstance(self.kms_key_arn, str) or not re.fullmatch(KMS_KEY_ARN, self.kms_key_arn):
+                raise ValueError("kms_key_arn must be a KMS key ARN (not an alias) or null.")
+            if self.logging_mode != "managed":
+                raise ValueError("kms_key_arn requires managed logging; configure existing-group encryption separately.")
         for key in ("metrics_namespace", "workspace_metadata_key", "tenant_metadata_key"):
             value = getattr(self, key)
             if not isinstance(value, str) or not value.strip():

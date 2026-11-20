@@ -51,10 +51,16 @@ review with the account owner and the owners of all affected workloads:
 - CloudWatch Logs encrypts data at rest by default. Consider a customer-managed
   KMS key when customer policy requires control over key access, lifecycle, or
   audit. Scope the key policy to the log group and required service/operator
-  access. This sample has no KMS-key configuration option; use a preconfigured
-  encrypted invocation log group in `existing` mode when required. Verify key
-  permissions before attaching the monitor. Associating a key affects newly
-  ingested data, so configure encryption before collecting sensitive content.
+  access. In managed mode, set `kms_key_arn` to an existing symmetric key in the
+  deployment Region and configure its key policy before deploying. The stack
+  imports the key and does not change its policy or lifecycle. In `existing`
+  mode, use a preconfigured encrypted invocation log group and leave
+  `kms_key_arn` null. Verify key permissions before attaching the monitor; the
+  [CDK encryption guide](infra/README.md#customer-managed-encryption-for-invocation-logs)
+  includes the regional CloudWatch Logs service-principal permissions.
+  Associating a key affects newly ingested data, so configure encryption before
+  collecting sensitive content. Preserve keys and decrypt permissions while
+  retained log data still needs to be read, including after stack destruction.
 
 Refer to the CloudWatch Logs guidance on
 [retention](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html),

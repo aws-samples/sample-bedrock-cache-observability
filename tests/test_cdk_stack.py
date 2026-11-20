@@ -156,6 +156,49 @@ def test_managed_logging_destinations_are_retained_and_metric_permissions_are_sc
     assert "*:log-stream" not in json.dumps(logging_role)
 
 
+@pytest.mark.parametrize("log_group_name", [None, "/custom/invocations"])
+def test_managed_invocation_logs_use_the_imported_key_only(tmp_path, log_group_name):
+    key_arn = "arn:aws:kms:us-east-2:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    result = template(tmp_path, logging_mode="managed", log_group_name=log_group_name,
+                      kms_key_arn=key_arn)
+    groups = result.find_resources("AWS::Logs::LogGroup").values()
+    invocation_name = log_group_name or "/aws/bedrock/TestMonitor/invocations"
+    invocation_group = next(value for value in groups
+                            if value["Properties"].get("LogGroupName") == invocation_name)
+    assert invocation_group["Properties"]["KmsKeyId"] == key_arn
+    assert invocation_group["DeletionPolicy"] == "Retain"
+    assert all("KmsKeyId" not in value["Properties"]
+               for value in groups if value is not invocation_group)
+    result.resource_count_is("AWS::KMS::Key", 0)
+    result.resource_count_is("AWS::KMS::Alias", 0)
+
+    logging_role = next(value for value in result.find_resources("AWS::IAM::Role").values()
+                        if "bedrock.amazonaws.com" in json.dumps(value))
+    # Keep these permissions inline so the retained logging role can still deliver.
+    key_statement = next(
+        statement for policy in logging_role["Properties"]["Policies"]
+        for statement in policy["PolicyDocument"]["Statement"]
+        if "kms:Encrypt" in statement["Action"]
+    )
+    assert logging_role["DeletionPolicy"] == "Retain"
+    assert key_statement["Resource"] == key_arn
+    assert set(key_statement["Action"]) == {
+        "kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*",
+    }
+    assert key_statement["Condition"] == {"StringEquals": {
+        "kms:ViaService": {"Fn::Join": ["", ["logs.us-east-2.", {"Ref": "AWS::URLSuffix"}]]},
+    }}
+
+
+@pytest.mark.parametrize("mode", ["managed", "existing"])
+def test_no_key_preserves_default_log_encryption(tmp_path, mode):
+    result = template(tmp_path, logging_mode=mode)
+    assert all("KmsKeyId" not in value["Properties"]
+               for value in result.find_resources("AWS::Logs::LogGroup").values())
+    result.resource_count_is("AWS::KMS::Key", 0)
+    assert "kms:" not in json.dumps(result.to_json())
+
+
 def test_optional_alarms_use_only_model_rollups(tmp_path):
     result = template(tmp_path, alarm_models=["model-a", "model-b"],
                       alert_email="operator@example.com")
