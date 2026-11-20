@@ -83,92 +83,65 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 
 ## Prerequisites
 
-- An **AWS account** with Amazon Bedrock enabled in your target Region, and
-  model access for the models you use (Claude, OpenAI GPT-5.6/6, Nova, etc.).
-- **Bedrock traffic** — you're already invoking models via `bedrock-runtime`
-  (Converse, InvokeModel, or the OpenAI-compatible Responses API on the runtime
-  endpoint). *Note: only `bedrock-runtime` traffic is logged — calls made solely
-  through the `bedrock-mantle` endpoint are not captured.*
-- **Bedrock model invocation logging — MUST be enabled, to CloudWatch Logs.**
-  This is the foundation of the whole solution: it's **OFF by default**, and
-  without it Bedrock writes no logs for the processor Lambda to read. Turn it on
-  in **deploy step 1** below (or Bedrock console → Settings → Model invocation
-  logging), with these choices:
-  - **Logging destination:** choose **"CloudWatch Logs only"** (or **"Both S3 and
-    CloudWatch Logs"**). Our processor attaches a CloudWatch Logs *subscription
-    filter*, so the logs must reach CloudWatch. **"S3 only" will NOT work** — there
-    is no log stream for the filter to trigger on.
-  - **Data types:** enable at least **Text** (that's where the token/usage data
-    lives). Image / Embedding / Video are not needed for cache metrics.
-- **Operator permissions (your own credentials).** Whoever runs the deploy needs
-  rights to create: a CloudWatch Logs log group, IAM roles + role policies, two
-  Lambda functions, a CloudWatch Logs subscription filter, an EventBridge rule,
-  and (optional) CloudWatch alarms + an SNS topic. We do **not** ship a policy for
-  this — it's your deploying identity (typically an admin or a scoped deploy role).
-- **Role policies we DO provide** (in this repo — attach these to the roles the
-  deploy creates; replace the placeholders described in
-  [Manual deployment](#manual-deployment) first):
+- An **AWS account** with Amazon Bedrock model access and traffic through
+  `bedrock-runtime`. Traffic sent only through `bedrock-mantle` is not captured.
+- **Python 3.11+, Node.js supported by AWS CDK, npm, and AWS CLI v2.**
+- **AWS credentials** for the target account and Region, with
+  [CDK bootstrap and deployment permissions](infra/README.md#install-and-preview).
+- **Text invocation logs delivered to CloudWatch Logs**, either already enabled
+  or configured through CDK's `managed` mode below.
 
-  | File | Attached to | Purpose |
-  |------|-------------|---------|
-  | `policies/iam_bedrock_logging_trust.json` | `BedrockInvocationLoggingRole` (trust) | lets **Bedrock** assume the role to write logs |
-  | `policies/iam_bedrock_logging_policy.json` | `BedrockInvocationLoggingRole` (permissions) | write to the invocation log group |
-  | `policies/iam_lambda_trust.json` | both Lambda roles (trust) | lets **Lambda** assume the role |
-  | `policies/iam_lambda_policy.json` | `BedrockCacheLogProcessorRole` (permissions) | `PutMetricData` in the configured namespace + own logs |
-  | `policies/iam_generator_policy.json` | `BedrockDashboardGeneratorRole` (permissions) | `ListMetrics` + `PutDashboard`/`GetDashboard` on the named dashboard + own logs |
+## Quickstart
 
-  (The two `*_trust.json` files are **trust policies** — who may assume the role;
-  the three `*_policy.json` files are **permission policies** — what the role may
-  do at runtime. Deploy step 1–3 below shows exactly which file goes where.)
-- **Tooling:** AWS CLI v2 configured for the account/Region, Python 3.11+
-  for local development and helper scripts, and `zip` to package the Lambdas.
-- **A tagging convention:** decide the `requestMetadata` key you'll use for
-  tenant (default here: `tenant`) and, optionally, one for workspace/team
-  (default: `team`).
+Run from the repository root. These examples use the AWS profile `sandbox` and
+Region `us-east-2`; replace them with your own values.
+
+Install the dependencies and copy the deployment configuration:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev,infra]'
+npm ci --prefix infra
+cp infra/config.example.json infra/config.local.json
+```
+
+Edit `infra/config.local.json` before deploying:
+
+- **Logging already enabled:** keep `logging_mode` as `existing` (the default)
+  and set `log_group_name` to the group receiving Bedrock text invocation logs.
+- **Enable logging with CDK:** set `logging_mode` to `managed` and leave
+  `log_group_name` as null to create a log group. Choose `log_retention_days`
+  for your retention policy; the default is 30 days.
+
+> **Account-wide prompt logging:** `managed` mode enables full prompt and
+> response logging for supported calls across the account in the selected
+> Region, including other workloads. Complete the
+> [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data)
+> before enabling it.
+
+Preview and deploy with the CDK wrapper. Bootstrap is needed once per
+account/Region:
+
+```bash
+scripts/deploy.sh synth --config infra/config.local.json --region us-east-2 --profile sandbox
+scripts/deploy.sh bootstrap --config infra/config.local.json --region us-east-2 --profile sandbox
+scripts/deploy.sh diff --config infra/config.local.json --region us-east-2 --profile sandbox
+scripts/deploy.sh deploy --config infra/config.local.json --region us-east-2 --profile sandbox
+```
+
+Open **CloudWatch → Dashboards** and select the `DashboardName` printed in the
+deployment outputs. If no metrics exist yet, the dashboard shows a waiting
+message until traffic produces metrics and the scheduled refresh discovers
+them (hourly by default). For workspace or tenant attribution,
+[tag your requests](#tagging-traffic-per-tenant-the-one-thing-you-add-to-calls).
+
+See the [CDK guide](infra/README.md) for configuration options, encryption,
+alarms, updates, and cleanup.
 
 ---
 
 ## Repository layout
-
-```text
-.
-├── .github/
-│   └── workflows/
-│       └── tests.yml
-├── docs/
-│   └── images/
-│       └── bedrock-prompt-cache-dashboard.png
-├── src/
-│   └── bedrock_cache_monitor/
-│       ├── __init__.py
-│       ├── bedrock_log_processor.py
-│       └── dashboard_generator.py
-├── tests/
-│   ├── test_bedrock_log_processor.py
-│   └── test_dashboard_generator.py
-├── scripts/
-│   ├── deploy.sh
-│   └── setup_alarms.py
-├── infra/
-│   ├── app.py
-│   ├── stack.py
-│   ├── config.py
-│   ├── config.example.json
-│   ├── package.json
-│   ├── package-lock.json
-│   ├── handlers/
-│   └── README.md
-├── policies/
-│   └── iam_*.json
-├── cdk.json
-├── pyproject.toml
-├── README.md
-├── CONTRIBUTING.md
-├── CODE_OF_CONDUCT.md
-├── SECURITY.md
-├── NOTICE
-└── LICENSE
-```
 
 | Path | Role |
 |------|------|
@@ -209,55 +182,6 @@ python -m bedrock_cache_monitor.dashboard_generator --models a,b --workspaces x,
 ```
 
 ---
-
-## Deployment with CDK (recommended)
-
-The CDK stack packages the Lambda code and manages the roles, subscription,
-dashboard lifecycle, refresh schedule, and optional alarms. It supports either
-creating Bedrock invocation logging or attaching to existing logging.
-
-The supplied JSON example uses `logging_mode: "existing"`, matching
-`DeploymentConfig`'s default. Set `log_group_name` to the group already receiving
-text invocation logs; null uses `/aws/bedrock/invocations`. Existing mode does
-not enable logging. To create logging explicitly, choose `logging_mode: "managed"`
-after the review below. Choose `log_retention_days` against your customer's
-retention policy: the default is 30 days and 1 day is available for newly created
-groups; existing groups' retention is unchanged.
-
-> **Account-wide prompt logging:** `managed` mode changes the account-wide
-> Bedrock invocation logging setting for the selected Region. It captures full
-> prompts and model responses from supported calls, including traffic outside
-> this workload and potentially sensitive content. Complete the
-> [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data),
-> including retention, log-read access, and encryption, before enabling it.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[dev,infra]'
-npm ci --prefix infra
-cp infra/config.example.json infra/config.local.json
-
-# Review and edit the configuration before deploying.
-scripts/deploy.sh synth --config infra/config.local.json --region us-east-2 --profile sandbox
-scripts/deploy.sh bootstrap --config infra/config.local.json --region us-east-2 --profile sandbox
-scripts/deploy.sh diff --config infra/config.local.json --region us-east-2 --profile sandbox
-scripts/deploy.sh deploy --config infra/config.local.json --region us-east-2 --profile sandbox
-```
-
-If logging is already enabled, choose `existing` mode and its log group in the
-configuration file. Managed mode refuses to overwrite another logging
-configuration. The CDK installer does not require editing the sample policy
-JSON files.
-
-For sensitive prompt/response content in managed mode, consider setting
-`kms_key_arn` to a customer-managed symmetric KMS key. Configure its key policy
-before deploying; see the [encryption guide](infra/README.md#customer-managed-encryption-for-invocation-logs).
-The default is null. Existing-mode encryption is configured by the log group's owner.
-
-See [the CDK guide](infra/README.md) for configuration, updates, retained
-resources, and the opt-in AWS smoke test. Run `python -m pytest` for local
-checks; installing `.[infra]` also enables stack synthesis tests.
 
 ## Manual deployment
 
