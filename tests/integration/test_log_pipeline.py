@@ -11,6 +11,34 @@ from bedrock_cache_monitor import bedrock_log_processor as processor
 from bedrock_cache_monitor import dashboard_generator as generator
 
 
+def test_discovery_skips_unsafe_historical_workspace_and_tenant_values(monkeypatch):
+    cloudwatch = boto3.client("cloudwatch", region_name="us-east-2",
+                             aws_access_key_id="testing", aws_secret_access_key="testing")
+    monkeypatch.setattr(boto3, "client", lambda *args, **kwargs: cloudwatch)
+    historical = [
+        ("Workspace", 'team" OR MetricName="RequestCount'),
+        ("Workspace", "team'one"), ("Workspace", "a" * 2000),
+        ("Workspace", "café"), ("Workspace", "team\n"),
+        ("Workspace", "team-a"), ("Workspace", "team-b"),
+        ("Tenant", 'tenant"one'), ("Tenant", "tenant-a"),
+    ]
+    metrics = [
+        {"Namespace": generator.NAMESPACE, "MetricName": "CacheHitRate", "Dimensions": [
+            {"Name": "ModelId", "Value": "safe-model"}, {"Name": name, "Value": value},
+        ]}
+        for name, value in historical
+    ]
+    with Stubber(cloudwatch) as stub:
+        stub.add_response(
+            "list_metrics", {"Metrics": metrics},
+            {"Namespace": generator.NAMESPACE, "MetricName": "CacheHitRate"},
+        )
+        assert generator.discover_models_and_workspaces() == (
+            ["safe-model"], ["team-a", "team-b"], ["tenant-a"],
+        )
+        stub.assert_no_pending_responses()
+
+
 def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeypatch):
     cloudwatch = boto3.client("cloudwatch", region_name="us-east-2",
                              aws_access_key_id="testing", aws_secret_access_key="testing")

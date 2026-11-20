@@ -316,7 +316,7 @@ aws iam put-role-policy --role-name BedrockDashboardGeneratorRole \
   --policy-name GeneratorPermissions --policy-document file://policies/iam_generator_policy.json
 
 mkdir -p dist
-(cd src && zip ../dist/generator.zip bedrock_cache_monitor/__init__.py bedrock_cache_monitor/dashboard_generator.py)
+(cd src && zip ../dist/generator.zip bedrock_cache_monitor/__init__.py bedrock_cache_monitor/dashboard_generator.py bedrock_cache_monitor/bedrock_log_processor.py)
 aws lambda create-function --function-name BedrockDashboardGenerator \
   --runtime python3.13 --handler bedrock_cache_monitor.dashboard_generator.lambda_handler \
   --role arn:aws:iam::ACCOUNT_ID:role/BedrockDashboardGeneratorRole \
@@ -377,6 +377,18 @@ appear automatically as their first tagged calls are logged.
 
 > Enforce the tag in a shared client wrapper so no call site forgets it — an
 > untagged call still records metrics, just without a Tenant dimension.
+
+Workspace and tenant tags must be strings matching `[A-Za-z0-9._:/+@-]{1,64}`
+(1–64 ASCII characters from that allow-list). Invalid values are rejected
+without trimming, converting, or sanitizing identifiers. The processor omits
+only the invalid dimension and keeps model aggregates and any other valid tag's
+metrics. The dashboard skips invalid historical workspace/tenant values during
+discovery and validates workspace values before constructing SEARCH expressions.
+
+If CloudWatch rejects a metric-data chunk, the processor logs only the error
+code and datapoint count, skips that chunk, and attempts the remaining chunks.
+Its `datapoints` result counts successfully published data only. Check these
+warnings when investigating missing metrics.
 
 ### How this scales to 100s or 1000s of customers
 

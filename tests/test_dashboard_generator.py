@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from bedrock_cache_monitor.dashboard_generator import (
     build_dashboard_body, build_hit_rate_widget, build_read_write_widget,
     build_workspace_hit_rate_widget,
@@ -27,6 +29,28 @@ def test_read_write_widget_two_series_per_model():
 def test_workspace_widget_one_series_per_workspace():
     w = build_workspace_hit_rate_widget(0, 0, ["team-a", "team-b"], "us-east-2")
     assert len(w["properties"]["metrics"]) == 2
+
+
+@pytest.mark.parametrize("unsafe", [
+    'team" OR MetricName="RequestCount', "team'one", "a" * 2000, "a" * 65,
+    "café", {}, [], True, False, "", None, "team\n", " team",
+])
+def test_unsafe_dimensions_are_skipped_before_rendering(unsafe):
+    widget = build_workspace_hit_rate_widget(
+        0, 0, ["team-a", unsafe, "team-b"], "us-east-2",
+    )
+    series = [row[0] for row in widget["properties"]["metrics"]]
+    assert [row["label"] for row in series] == ["team-a", "team-b"]
+    for row, workspace in zip(series, ["team-a", "team-b"]):
+        assert f'Workspace="{workspace}"' in row["expression"]
+
+    body = build_dashboard_body(MODELS, [unsafe], "us-east-2", tenants=[unsafe])
+    assert not any(
+        "Grouped by Workspace" in widget["properties"].get("markdown", "")
+        or widget["properties"].get("title") == "Cache Hit Rate (%) by Workspace"
+        for widget in body["widgets"]
+    )
+    assert "variables" not in body
 
 
 def test_full_body_without_workspaces_has_no_workspace_section():

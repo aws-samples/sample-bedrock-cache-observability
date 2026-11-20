@@ -28,6 +28,8 @@ import argparse
 import json
 import os
 
+from bedrock_cache_monitor.bedrock_log_processor import _dimension_value
+
 NAMESPACE = os.environ.get("METRICS_NAMESPACE", "Bedrock/PromptCaching")
 DEFAULT_REGION = os.environ.get("REGION", "us-east-2")
 DASHBOARD_NAME = os.environ.get("DASHBOARD_NAME", "BedrockPromptCacheHitRate")
@@ -155,10 +157,12 @@ def build_read_write_widget(x, y, models, region):
 
 def build_workspace_hit_rate_widget(x, y, workspaces, region):
     metrics = []
-    for i, ws in enumerate(workspaces):
+    for ws in workspaces:
+        if _dimension_value(ws) is None:
+            continue
         expr = (f"AVG(SEARCH('{{{NAMESPACE},ModelId,Workspace}} "
                 f"MetricName=\"CacheHitRate\" Workspace=\"{ws}\"', 'Average', 300))")
-        metrics.append([{"expression": expr, "label": ws, "id": f"ws{i}"}])
+        metrics.append([{"expression": expr, "label": ws, "id": f"ws{len(metrics)}"}])
     return {
         "type": "metric", "x": x, "y": y, "width": 12, "height": 7,
         "properties": {
@@ -205,8 +209,12 @@ def build_dashboard_body(models, workspaces=None, region=DEFAULT_REGION,
     'Tenant' dropdown is added so one dashboard filters by customer.
     """
     models = list(dict.fromkeys(models))          # de-dupe, keep order
-    workspaces = list(dict.fromkeys(workspaces or []))
-    tenants = list(dict.fromkeys(tenants or []))
+    workspaces = list(dict.fromkeys(
+        ws for ws in (workspaces or []) if _dimension_value(ws) is not None
+    ))
+    tenants = list(dict.fromkeys(
+        tenant for tenant in (tenants or []) if _dimension_value(tenant) is not None
+    ))
     widgets = []
 
     # Header.
@@ -268,7 +276,8 @@ def discover_models_and_workspaces(region=DEFAULT_REGION):
     """Scan existing metrics to find every ModelId, Workspace and Tenant in use.
 
     Looks at CacheHitRate in the prompt-caching namespace. Returns
-    (models, workspaces, tenants) sorted for stable output.
+    (models, workspaces, tenants) sorted for stable output. Invalid historical
+    workspace/tenant values are omitted.
     """
     import boto3
     cw = boto3.client("cloudwatch", region_name=region)
@@ -281,10 +290,12 @@ def discover_models_and_workspaces(region=DEFAULT_REGION):
             # Skip legacy ARN-form IDs; the processor now publishes short IDs.
             if "ModelId" in dims and not dims["ModelId"].startswith("arn:"):
                 models.add(dims["ModelId"])
-            if "Workspace" in dims:
-                workspaces.add(dims["Workspace"])
-            if "Tenant" in dims:
-                tenants.add(dims["Tenant"])
+            workspace = _dimension_value(dims.get("Workspace"))
+            tenant = _dimension_value(dims.get("Tenant"))
+            if workspace is not None:
+                workspaces.add(workspace)
+            if tenant is not None:
+                tenants.add(tenant)
 
     return sorted(models), sorted(workspaces), sorted(tenants)
 

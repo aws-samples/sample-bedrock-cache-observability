@@ -41,8 +41,11 @@ import gzip
 import json
 import logging
 import os
+import re
 
-logger = logging.getLogger()
+from botocore.exceptions import ClientError
+
+logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 DEFAULT_NAMESPACE = os.environ.get("METRICS_NAMESPACE", "Bedrock/PromptCaching")
@@ -50,6 +53,14 @@ DEFAULT_NAMESPACE = os.environ.get("METRICS_NAMESPACE", "Bedrock/PromptCaching")
 WORKSPACE_KEY = os.environ.get("WORKSPACE_METADATA_KEY", "team")
 # requestMetadata key to use as the Tenant dimension (per-customer grouping).
 TENANT_KEY = os.environ.get("TENANT_METADATA_KEY", "tenant")
+DIMENSION_VALUE_PATTERN = re.compile(r"[A-Za-z0-9._:/+@-]{1,64}")
+
+
+def _dimension_value(value) -> str | None:
+    """Keep safe tag identifiers exactly as supplied; reject all other values."""
+    if isinstance(value, str) and DIMENSION_VALUE_PATTERN.fullmatch(value):
+        return value
+    return None
 
 
 def _safe_int(value) -> int:
@@ -104,23 +115,22 @@ def workspace_of(record: dict) -> str | None:
     """Derive the Workspace dimension from the caller's requestMetadata.
 
     Bedrock lets callers tag requests with arbitrary key-values (requestMetadata);
-    we read a configurable key (default "team"). Absent -> no Workspace dim,
-    exactly like the in-path wrapper when no workspace is passed.
+    we read a configurable key (default "team"). Absent or invalid values omit
+    the Workspace dimension while preserving model aggregates.
     """
-    md = record.get("requestMetadata") or {}
-    val = md.get(WORKSPACE_KEY)
-    return str(val) if val else None
+    md = record.get("requestMetadata")
+    return _dimension_value(md.get(WORKSPACE_KEY)) if isinstance(md, dict) else None
 
 
 def tenant_of(record: dict) -> str | None:
     """Derive the Tenant dimension from the caller's requestMetadata.
 
     Tenant groups traffic by customer for multi-tenant dashboards. Read from a
-    configurable key (default "tenant"). Absent -> no Tenant dimension.
+    configurable key (default "tenant"). Absent or invalid values omit the
+    Tenant dimension while preserving model aggregates.
     """
-    md = record.get("requestMetadata") or {}
-    val = md.get(TENANT_KEY)
-    return str(val) if val else None
+    md = record.get("requestMetadata")
+    return _dimension_value(md.get(TENANT_KEY)) if isinstance(md, dict) else None
 
 
 def normalize_model_id(model_id: str) -> str:
@@ -231,8 +241,14 @@ def lambda_handler(event, context=None):
     for i in range(0, len(metric_data), 1000):
         chunk = metric_data[i:i + 1000]
         if chunk:
-            cw.put_metric_data(Namespace=DEFAULT_NAMESPACE, MetricData=chunk)
-            published += len(chunk)
+            try:
+                cw.put_metric_data(Namespace=DEFAULT_NAMESPACE, MetricData=chunk)
+            except ClientError as error:
+                # Error messages can echo rejected values; log no message or payload.
+                code = error.response.get("Error", {}).get("Code", "Unknown")
+                logger.warning("PutMetricData failed: code=%s datapoints=%d", code, len(chunk))
+            else:
+                published += len(chunk)
 
     logger.info("Processed %d log record(s); published %d metric datapoint(s).",
                 records, published)
