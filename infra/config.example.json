@@ -1,5 +1,5 @@
 {
-  "logging_mode": "managed",
+  "logging_mode": "existing",
   "log_group_name": null,
   "metrics_namespace": "Bedrock/PromptCaching",
   "workspace_metadata_key": "team",

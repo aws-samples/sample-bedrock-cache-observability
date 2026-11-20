@@ -34,5 +34,5 @@ def test_config_file_rejects_typos(tmp_path):
 
 def test_example_configuration_loads_and_deduplicates_alarm_models():
     config = DeploymentConfig.from_file("infra/config.example.json")
-    assert config.logging_mode == "managed"
+    assert config.logging_mode == DeploymentConfig().logging_mode == "existing"
     assert DeploymentConfig(alarm_models=["model-a", "model-a"]).alarm_models == ("model-a",)

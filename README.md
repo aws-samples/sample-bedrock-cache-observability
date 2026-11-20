@@ -187,6 +187,21 @@ The CDK stack packages the Lambda code and manages the roles, subscription,
 dashboard lifecycle, refresh schedule, and optional alarms. It supports either
 creating Bedrock invocation logging or attaching to existing logging.
 
+The supplied JSON example uses `logging_mode: "existing"`, matching
+`DeploymentConfig`'s default. Set `log_group_name` to the group already receiving
+text invocation logs; null uses `/aws/bedrock/invocations`. Existing mode does
+not enable logging. To create logging explicitly, choose `logging_mode: "managed"`
+after the review below. Choose `log_retention_days` against your customer's
+retention policy: the default is 30 days and 1 day is available for newly created
+groups; existing groups' retention is unchanged.
+
+> **Account-wide prompt logging:** `managed` mode changes the account-wide
+> Bedrock invocation logging setting for the selected Region. It captures full
+> prompts and model responses from supported calls, including traffic outside
+> this workload and potentially sensitive content. Complete the
+> [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data),
+> including retention, log-read access, and encryption, before enabling it.
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -194,7 +209,7 @@ python -m pip install -e '.[dev,infra]'
 npm ci --prefix infra
 cp infra/config.example.json infra/config.local.json
 
-# Review the configuration first: the example explicitly enables managed logging.
+# Review and edit the configuration before deploying.
 scripts/deploy.sh synth --config infra/config.local.json --region us-east-2 --profile sandbox
 scripts/deploy.sh bootstrap --config infra/config.local.json --region us-east-2 --profile sandbox
 scripts/deploy.sh diff --config infra/config.local.json --region us-east-2 --profile sandbox
@@ -239,6 +254,13 @@ When updating an existing deployment, update its handler setting to the
 package-qualified name shown below along with its code archive.
 
 ### 1. Create the log group + enable Bedrock invocation logging
+
+> **Account-wide prompt logging:** enabling Bedrock invocation logging changes
+> the account-wide setting for the selected Region. It captures full prompts
+> and model responses from supported calls, including traffic outside this
+> workload and potentially sensitive content. Complete the
+> [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data)
+> and configure log retention and access before enabling logging.
 
 ```bash
 aws logs create-log-group --log-group-name "/aws/bedrock/invocations" --region REGION
@@ -490,8 +512,24 @@ bodies in the invocation log group for these segments.
 ## Cleanup
 
 For a CDK deployment, use `scripts/deploy.sh destroy` with the same configuration,
-stack name, Region, and profile used to deploy. See [the CDK guide](infra/README.md#destroy)
-for retained resources and logging ownership.
+stack name, Region, and profile used to deploy. This runs `cdk destroy`, which
+**retains the invocation log group and its full prompts and model responses**;
+destroying the stack does not delete that content. Existing-mode logging and its
+log group are untouched. See [the CDK guide](infra/README.md#destroy) for logging
+ownership and other retained resources.
+
+If that content should be removed, explicitly delete the invocation log group
+after checking with its owner that other workloads no longer need it and any
+remaining Bedrock log delivery has been disabled or redirected. Use the deployed
+stack's `InvocationLogGroupName` output (record it before destroying the stack)
+and the same Region/profile:
+
+```bash
+aws logs delete-log-group --log-group-name INVOCATION_LOG_GROUP --region REGION --profile PROFILE
+```
+
+Deletion removes all streams and log events in that group. Separately remove
+any exported or S3 copies according to your customer's data-deletion policy.
 
 For a manual deployment:
 
