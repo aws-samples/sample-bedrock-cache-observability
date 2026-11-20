@@ -73,7 +73,16 @@ def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeyp
         {"MetricName": name, "Value": value, "Unit": unit, "Dimensions": dims}
         for name, (value, unit) in values.items() for dims in dimensions
     ]
-    payload = {"logEvents": [{"message": json.dumps(record)}]}
+    # Keep the runtime's schema check even though the subscription filters upstream.
+    unrelated = [
+        {**record, "schemaType": "Other"},
+        {**record, "schemaType": "ModelInvocationLogExtra"},
+        {key: value for key, value in record.items() if key != "schemaType"},
+        {"nested": record},
+    ]
+    payload = {"logEvents": [
+        {"message": json.dumps(item)} for item in [record, *unrelated]
+    ]}
     event = {"awslogs": {"data": base64.b64encode(gzip.compress(json.dumps(payload).encode())).decode()}}
     body = generator.build_dashboard_body(["test-model"], ["test-workspace"], "us-east-2",
                                           tenants=["test-tenant"])

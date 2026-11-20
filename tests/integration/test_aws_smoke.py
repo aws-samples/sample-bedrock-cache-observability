@@ -47,7 +47,9 @@ def test_deployed_log_subscription_publishes_metrics_and_refreshes_dashboard(req
     assert processor["State"] == generator["State"] == "Active"
     filters = clients["logs"].describe_subscription_filters(
         logGroupName=outputs["InvocationLogGroupName"])["subscriptionFilters"]
-    assert any(item["destinationArn"] == processor["FunctionArn"] for item in filters)
+    subscription = next(item for item in filters
+                        if item["destinationArn"] == processor["FunctionArn"])
+    assert subscription["filterPattern"] == '{ $.schemaType = "ModelInvocationLog" }'
     rule = clients["events"].describe_rule(Name=outputs["RefreshRuleName"])
     assert rule["State"] == "ENABLED"
     targets = clients["events"].list_targets_by_rule(Rule=outputs["RefreshRuleName"])["Targets"]
@@ -73,6 +75,20 @@ def test_deployed_log_subscription_publishes_metrics_and_refreshes_dashboard(req
             "cacheReadInputTokens": 800, "cacheWriteInputTokens": 100,
         }}},
     }
+    invocation_message = json.dumps(record)
+    # Exercise the deployed pattern with AWS's filter engine before testing delivery.
+    filter_result = clients["logs"].test_metric_filter(
+        filterPattern=subscription["filterPattern"],
+        logEventMessages=[
+            invocation_message,
+            json.dumps({**record, "schemaType": "Other"}),
+            json.dumps({**record, "schemaType": "ModelInvocationLogExtra"}),
+            json.dumps({key: value for key, value in record.items() if key != "schemaType"}),
+            json.dumps({"nested": record}),
+            "unrelated non-JSON event",
+        ],
+    )
+    assert [match["eventMessage"] for match in filter_result["matches"]] == [invocation_message]
     dimensions = [
         [{"Name": "ModelId", "Value": model}],
         [{"Name": "ModelId", "Value": model}, {"Name": "Workspace", "Value": workspace}],
@@ -96,7 +112,7 @@ def test_deployed_log_subscription_publishes_metrics_and_refreshes_dashboard(req
     try:
         clients["logs"].put_log_events(
             logGroupName=log_group, logStreamName=stream_name,
-            logEvents=[{"timestamp": int(started.timestamp() * 1000), "message": json.dumps(record)}],
+            logEvents=[{"timestamp": int(started.timestamp() * 1000), "message": invocation_message}],
         )
         pending = list(metric_checks)
         while pending and time.monotonic() < deadline:

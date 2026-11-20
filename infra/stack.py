@@ -175,7 +175,9 @@ class BedrockCacheStack(Stack):
         subscription = logs.SubscriptionFilter(
             self, "InvocationSubscription", log_group=invocation_logs,
             destination=destinations.LambdaDestination(self.processor),
-            filter_pattern=logs.FilterPattern.all_events(),
+            filter_pattern=logs.FilterPattern.string_value(
+                "$.schemaType", "=", "ModelInvocationLog",
+            ),
         )
         subscription.node.add_dependency(logging_configuration)
 
