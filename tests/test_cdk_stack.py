@@ -133,6 +133,19 @@ def test_existing_stack_has_no_rights_to_modify_bedrock_logging(tmp_path):
     assert "iam:PassRole" not in document
 
 
+@pytest.mark.parametrize("mode", ["managed", "existing"])
+def test_subscription_forwards_only_model_invocation_logs_to_the_processor(tmp_path, mode):
+    result = template(tmp_path, logging_mode=mode)
+    processor_id = next(
+        key for key, value in result.find_resources("AWS::Lambda::Function").items()
+        if value["Properties"]["Handler"] == "bedrock_cache_monitor.bedrock_log_processor.lambda_handler"
+    )
+    result.has_resource_properties("AWS::Logs::SubscriptionFilter", {
+        "FilterPattern": '{ $.schemaType = "ModelInvocationLog" }',
+        "DestinationArn": {"Fn::GetAtt": [processor_id, "Arn"]},
+    })
+
+
 def test_managed_logging_destinations_are_retained_and_metric_permissions_are_scoped(tmp_path):
     result = template(tmp_path, logging_mode="managed")
     invocation_group = next(value for value in result.find_resources("AWS::Logs::LogGroup").values()
@@ -218,7 +231,12 @@ def test_optional_alarms_use_only_model_rollups(tmp_path):
     result.has_resource_properties("AWS::SNS::Subscription", {
         "Protocol": "email", "Endpoint": "operator@example.com",
     })
+    topic_id, topic = next(iter(result.find_resources("AWS::SNS::Topic").items()))
+    assert "KmsMasterKeyId" not in topic.get("Properties", {})
     alarms = result.find_resources("AWS::CloudWatch::Alarm")
+    for alarm in alarms.values():
+        assert alarm["Properties"]["AlarmActions"] == [{"Ref": topic_id}]
+        assert alarm["Properties"]["OKActions"] == [{"Ref": topic_id}]
     volume = next(value["Properties"] for value in alarms.values()
                   if value["Properties"].get("Metrics"))
     assert volume["Metrics"][0]["Expression"] == "m0 + m1"

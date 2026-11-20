@@ -308,9 +308,16 @@ aws lambda add-permission --function-name BedrockCacheLogProcessor \
   --principal logs.amazonaws.com \
   --source-arn "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/bedrock/invocations:*" --region REGION
 aws logs put-subscription-filter --log-group-name "/aws/bedrock/invocations" \
-  --filter-name "ToCacheProcessor" --filter-pattern "" \
+  --filter-name "ToCacheProcessor" --filter-pattern '{ $.schemaType = "ModelInvocationLog" }' \
   --destination-arn "arn:aws:lambda:REGION:ACCOUNT_ID:function:BedrockCacheLogProcessor" --region REGION
 ```
+
+Both the manual and CDK subscriptions forward only JSON events whose top-level
+`schemaType` equals `ModelInvocationLog`; unrelated events are excluded from the
+processor. This filter controls forwarding, **not log storage or redaction**.
+The invocation log group still stores full prompts and model responses; its
+retention, encryption, and read permissions remain part of the
+[data-handling review](SECURITY.md#invocation-logging-and-sensitive-data).
 
 ### 3. Deploy Lambda 2 — the dashboard generator (self-refreshing)
 
@@ -347,6 +354,52 @@ aws lambda invoke --function-name BedrockDashboardGenerator --region REGION /dev
 python scripts/setup_alarms.py --discover --request-threshold 1000 --hitrate-floor 50 \
   --email you@example.com --region REGION --deploy
 ```
+
+For CDK deployment, configure nonempty `alarm_models` and `alert_email` instead.
+The default empty `alarm_models` creates no alarms or SNS topic. The sample SNS
+topic is **not configured with a customer-managed KMS key** in either deployment
+path; CDK's `kms_key_arn` applies only to the invocation log group.
+
+Deployment success does not mean email delivery is ready. After deploying:
+
+1. Open the subscription confirmation email from **AWS Notifications** and
+   choose **Confirm subscription**. Check spam folders if it is missing; use
+   the SNS console's **Request confirmation** action to resend it.
+2. Get `TOPIC_ARN` from the CDK `AlarmTopicArn` output or the manual helper's
+   `SNS topic:` output. Check that the intended email endpoint has a real
+   `SubscriptionArn`, rather than `PendingConfirmation`:
+
+   ```bash
+   aws sns list-subscriptions-by-topic --topic-arn TOPIC_ARN \
+     --region REGION --profile PROFILE
+   ```
+
+3. Publish a test message and verify its arrival in the recipient's inbox:
+
+   ```bash
+   aws sns publish --topic-arn TOPIC_ARN \
+     --message "Bedrock cache monitor notification test" --region REGION --profile PROFILE
+   ```
+
+4. Verify the CloudWatch alarm's actions are enabled and its **In alarm** action
+   targets that topic. In a designated test stack, select an alarm that is
+   currently `OK` or `INSUFFICIENT_DATA`, then trigger a test transition:
+
+   ```bash
+   aws cloudwatch set-alarm-state --alarm-name ALARM_NAME --state-value ALARM \
+     --state-reason "Notification delivery test" --region REGION --profile PROFILE
+   ```
+
+   Check the alarm's **History** for the notification action and verify the
+   alarm email arrives. Actions run when the state changes, so setting an
+   already-`ALARM` alarm to `ALARM` is not a delivery test. The metric alarm
+   returns to its evaluated state, often quickly; these alarms also notify on
+   transitions to `OK`. Test messages go to all confirmed subscribers.
+
+The publish test verifies the SNS email path; the alarm transition also verifies
+CloudWatch-to-SNS delivery. See AWS's
+[email confirmation guide](https://docs.aws.amazon.com/cost-management/latest/userguide/ad-SNS.html)
+and [alarm state testing reference](https://docs.aws.amazon.com/cli/latest/reference/cloudwatch/set-alarm-state.html).
 
 ---
 

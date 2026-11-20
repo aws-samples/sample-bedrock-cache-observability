@@ -63,6 +63,12 @@ existing S3 destinations and other delivery settings. Review that group's
 retention, readers, and encryption with its owner. The log group must have room
 for another subscription filter.
 
+The subscription forwards only JSON events whose top-level `schemaType` equals
+`ModelInvocationLog`. It excludes unrelated events from processor delivery,
+but **does not redact or reduce the content stored in the invocation log
+group**: full prompts and model responses still require the data-handling
+review above.
+
 Use different stack names and metrics namespaces for parallel installations.
 Explicit resource names from the manual instructions are not adopted by the
 stack. The dashboard name includes the stack name and Region to avoid collisions
@@ -149,6 +155,20 @@ concurrent execution environments each have independent caps, so this setting
 does not bound account-wide cardinality or spending. See the
 [validator, cap scope, and overflow behavior](../README.md#dimension-cardinality-cap)
 and [cost guidance](../README.md#notes--caveats) before choosing a value.
+
+### Confirm and test alarm notifications
+
+Set nonempty `alarm_models` and an `alert_email` to request email notifications.
+The stack's SNS topic is not configured with a customer-managed KMS key;
+`kms_key_arn` encrypts only the managed invocation log group.
+
+After `cdk deploy`, the recipient must confirm the SNS subscription using the
+link in the AWS Notifications email. Use the `AlarmTopicArn` output to check
+that the email endpoint has a subscription ARN rather than
+`PendingConfirmation`. Then test an SNS publish and a CloudWatch alarm state
+transition in a designated test stack, verifying receipt of both messages.
+Follow the [confirmation and delivery steps](../README.md#4-optional-alarms);
+a successful deployment alone does not verify delivery.
 
 ### Customer-managed encryption for invocation logs
 
@@ -253,9 +273,10 @@ Managed mode is suitable for a fresh sandbox account/Region. Existing mode can
 attach a separate monitoring stack to logging already configured in that Region.
 
 The live test reads the stack outputs, verifies subscription and schedule
-wiring, writes a synthetic invocation record to a unique log stream, checks all
-24 emitted metric series, invokes the deployed generator, and verifies its
-dashboard includes the test model and workspace and a tenant selector. It
+wiring, tests the deployed filter against invocation and unrelated events using
+CloudWatch Logs' filter engine, writes a synthetic invocation record to a unique
+log stream, checks all 24 emitted metric series, invokes the deployed generator,
+and verifies its dashboard includes the test model and workspace and a tenant selector. It
 allows up to 20 minutes because metric discovery can lag publication.
 
 The test removes its log stream in a `finally` block. Synthetic metrics remain
@@ -265,8 +286,8 @@ hourly schedule to fire, or test email delivery.
 
 The test identity needs: CloudFormation stack reads; Lambda configuration reads
 and generator invocation; EventBridge rule/target reads; CloudWatch metric and
-dashboard reads; and subscription reads plus log-stream creation, event writes,
-and deletion in the test invocation log group.
+dashboard reads; and `logs:TestMetricFilter`, subscription reads, log-stream
+creation, event writes, and deletion in the test invocation log group.
 
 ## Destroy
 
