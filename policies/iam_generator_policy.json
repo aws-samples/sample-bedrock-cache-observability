@@ -2,14 +2,19 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "DiscoverAndDeployDashboard",
+      "Sid": "DiscoverMetrics",
+      "Effect": "Allow",
+      "Action": "cloudwatch:ListMetrics",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DeployDashboard",
       "Effect": "Allow",
       "Action": [
-        "cloudwatch:ListMetrics",
         "cloudwatch:PutDashboard",
         "cloudwatch:GetDashboard"
       ],
-      "Resource": "*"
+      "Resource": "arn:aws:cloudwatch::ACCOUNT_ID:dashboard/DASHBOARD_NAME"
     },
     {
       "Sid": "LambdaOwnLogs",

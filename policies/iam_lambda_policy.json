@@ -5,7 +5,12 @@
       "Sid": "PublishMetrics",
       "Effect": "Allow",
       "Action": "cloudwatch:PutMetricData",
-      "Resource": "*"
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "Bedrock/PromptCaching"
+        }
+      }
     },
     {
       "Sid": "LambdaOwnLogs",

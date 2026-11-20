@@ -46,7 +46,7 @@ report includes:
 - Keep the solution asynchronous and log-based. It must not add code to the
   model-invocation request path.
 - Don't commit secrets, real account IDs, or customer data. The IAM policy files
-  use `ACCOUNT_ID` and `REGION` placeholders; keep them that way.
+  use `ACCOUNT_ID`, `REGION`, and `DASHBOARD_NAME` placeholders; keep them that way.
 - Put runtime code in `src/bedrock_cache_monitor/`, unit tests in `tests/`,
   operational helpers in `scripts/`, and IAM policies in `policies/`.
 - Put CDK resources and deployment-only handlers in `infra/`, and pipeline

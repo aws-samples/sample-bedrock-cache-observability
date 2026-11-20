@@ -81,15 +81,16 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
   and (optional) CloudWatch alarms + an SNS topic. We do **not** ship a policy for
   this — it's your deploying identity (typically an admin or a scoped deploy role).
 - **Role policies we DO provide** (in this repo — attach these to the roles the
-  deploy creates; replace the `ACCOUNT_ID`/`REGION` placeholders first):
+  deploy creates; replace the placeholders described in
+  [Manual deployment](#manual-deployment) first):
 
   | File | Attached to | Purpose |
   |------|-------------|---------|
   | `policies/iam_bedrock_logging_trust.json` | `BedrockInvocationLoggingRole` (trust) | lets **Bedrock** assume the role to write logs |
   | `policies/iam_bedrock_logging_policy.json` | `BedrockInvocationLoggingRole` (permissions) | write to the invocation log group |
   | `policies/iam_lambda_trust.json` | both Lambda roles (trust) | lets **Lambda** assume the role |
-  | `policies/iam_lambda_policy.json` | `BedrockCacheLogProcessorRole` (permissions) | `cloudwatch:PutMetricData` + own logs |
-  | `policies/iam_generator_policy.json` | `BedrockDashboardGeneratorRole` (permissions) | `ListMetrics` + `PutDashboard` + own logs |
+  | `policies/iam_lambda_policy.json` | `BedrockCacheLogProcessorRole` (permissions) | `PutMetricData` in the configured namespace + own logs |
+  | `policies/iam_generator_policy.json` | `BedrockDashboardGeneratorRole` (permissions) | `ListMetrics` + `PutDashboard`/`GetDashboard` on the named dashboard + own logs |
 
   (The two `*_trust.json` files are **trust policies** — who may assume the role;
   the three `*_policy.json` files are **permission policies** — what the role may
@@ -211,11 +212,27 @@ checks; installing `.[infra]` also enables stack synthesis tests.
 
 ## Manual deployment
 
-Replace `ACCOUNT_ID` and `REGION` (examples use `us-east-2`). Run from the
-repository root.
+Run from the repository root. Before attaching the IAM policies, replace these
+placeholder values in the policy JSON files and commands:
 
-> The `policies/iam_*.json` files use `ACCOUNT_ID` and `REGION` **placeholders** — do a
-> find-and-replace with your real values before running the commands below.
+| Placeholder | Value |
+|-------------|-------|
+| `ACCOUNT_ID` | Your AWS account ID. |
+| `REGION` | Your target AWS Region; examples use `us-east-2`. |
+| `DASHBOARD_NAME` | In `policies/iam_generator_policy.json`, the generator Lambda's `DASHBOARD_NAME` value; the commands below use `BedrockPromptCache`. |
+
+Keep the environment variable **names** `REGION`, `METRICS_NAMESPACE`, and
+`DASHBOARD_NAME` unchanged when substituting their values. The dashboard ARN is
+`arn:aws:cloudwatch::ACCOUNT_ID:dashboard/DASHBOARD_NAME`, with an empty Region
+field. Its name must match the generator's environment value.
+
+Both deployment paths use `Bedrock/PromptCaching` by default. The manual
+processor policy restricts `PutMetricData` to that namespace, matching CDK's
+namespace condition. If you choose a custom namespace, update the policy's
+`cloudwatch:namespace` condition and both Lambdas' `METRICS_NAMESPACE` values
+together. Set the same environment variable when running `scripts/setup_alarms.py`.
+CDK derives the condition and both Lambda environment values from
+`metrics_namespace` in its deployment configuration.
 
 The Lambda archives preserve the `bedrock_cache_monitor/` package directory.
 When updating an existing deployment, update its handler setting to the
@@ -282,7 +299,7 @@ aws lambda create-function --function-name BedrockDashboardGenerator \
   --runtime python3.13 --handler bedrock_cache_monitor.dashboard_generator.lambda_handler \
   --role arn:aws:iam::ACCOUNT_ID:role/BedrockDashboardGeneratorRole \
   --zip-file fileb://dist/generator.zip --timeout 60 --memory-size 256 --region REGION \
-  --environment "Variables={REGION=REGION,DASHBOARD_NAME=BedrockPromptCache}"
+  --environment "Variables={REGION=REGION,METRICS_NAMESPACE=Bedrock/PromptCaching,DASHBOARD_NAME=BedrockPromptCache}"
 
 # Refresh hourly via EventBridge
 aws events put-rule --name BedrockDashboardHourly --schedule-expression "rate(1 hour)" --region REGION
