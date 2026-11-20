@@ -1,15 +1,33 @@
 # Bedrock Prompt-Cache Observability (async, log-based)
 
-Per-model, per-workspace, and **per-tenant** prompt-cache dashboards for Amazon
-Bedrock — built entirely from Bedrock's **model invocation logs**, with nothing
-in your request path.
+## Overview
 
-You keep calling Bedrock exactly as you do today. Bedrock logs every invocation;
-a Lambda reads those logs, computes cache metrics (hit rate, read/write tokens,
-request counts), and publishes them to CloudWatch. A second Lambda
-builds and refreshes the dashboard. Because it reads logs, it automatically
-covers **any model** — including ones released after you deploy — and **any
-tenant** — with zero code in the calling path.
+AI agents and workflows often resend the same system instructions, tool
+definitions, and conversation history across model calls. Prompt caching can
+reduce input token costs when that content is reused, but frequent cache writes
+with few reads can limit the benefit. Teams using multiple models or serving
+multiple tenants need a shared view of token usage and cache reuse to understand
+where caching is effective.
+
+This sample builds that view from Amazon Bedrock **model invocation logs**
+delivered to CloudWatch Logs. A subscription filter invokes a Lambda log
+processor, which publishes custom CloudWatch metrics for cache read and write
+tokens, uncached input tokens, output tokens, request counts, and **cache hit
+rate** (the percentage of input tokens read from cache). Metrics are grouped by
+model, with workspace and tenant dimensions added from request metadata.
+
+A second Lambda runs on an Amazon EventBridge schedule, hourly by default,
+discovers models and workspaces from the published metrics, and rebuilds a
+CloudWatch dashboard. Summary tiles show overall token usage, cache read ratio,
+cache reads per write, and total requests; charts show request volume and
+caching trends by model, plus workspace hit rates when tagged traffic is
+present. Optional CloudWatch alarms notify an Amazon SNS topic when request
+volume or model cache hit rates cross configured thresholds.
+
+The monitoring pipeline is **asynchronous and outside the request path**.
+Model-level monitoring requires no changes to application calls; workspace and
+tenant attribution uses metadata tags on requests. Newly observed models appear
+after metric discovery and dashboard refresh, without maintaining a model list.
 
 > **Sample code for non-production use.** This repository provides demonstration
 > code, not an AWS service or a supported product. It is provided "AS IS" under
@@ -17,6 +35,13 @@ tenant** — with zero code in the calling path.
 > your credentials, and try it in a non-production AWS account first. You are
 > responsible for reviewing its security, data handling, and costs before use.
 > See [SECURITY.md](SECURITY.md) for reporting potential vulnerabilities.
+
+## Dashboard preview
+
+![CloudWatch dashboard showing token totals, cache read ratio, cache reads per write, total requests, and caching trends by model.](docs/images/bedrock-prompt-cache-dashboard.png)
+
+Example dashboard showing input-token usage, cache reuse, request volume, and
+caching trends by model. Values reflect an example workload.
 
 ---
 
@@ -110,6 +135,9 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 ├── .github/
 │   └── workflows/
 │       └── tests.yml
+├── docs/
+│   └── images/
+│       └── bedrock-prompt-cache-dashboard.png
 ├── src/
 │   └── bedrock_cache_monitor/
 │       ├── __init__.py
@@ -144,6 +172,7 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 
 | Path | Role |
 |------|------|
+| `docs/images/` | Dashboard screenshot used in this README. |
 | `src/bedrock_cache_monitor/bedrock_log_processor.py` | **Lambda 1.** Reads invocation logs → publishes cache metrics. |
 | `src/bedrock_cache_monitor/dashboard_generator.py` | **Lambda 2** (and CLI). Builds/refreshes the dashboard from live metrics. |
 | `tests/` | Unit tests for the Lambdas (run locally, no AWS needed). |
