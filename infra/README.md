@@ -43,16 +43,25 @@ Choose the mode before the first deployment:
 
 | Mode | Configuration | Behavior |
 |------|---------------|----------|
-| `managed` | The supplied example uses this mode. Leave `log_group_name` null to create `/aws/bedrock/<stack-name>/invocations`. | Creates the logging role and group, and enables text invocation logging. Refuses to replace an existing, different Bedrock logging configuration. |
-| `existing` | Set `logging_mode` to `existing` and `log_group_name` to the group already receiving Bedrock invocation logs. | Verifies that text delivery is enabled for that group, adds the subscription, and leaves the logging configuration and logging role untouched. |
+| `managed` | Explicitly set `logging_mode` to `managed` after the data-handling review below. Leave `log_group_name` null to create `/aws/bedrock/<stack-name>/invocations`. | Creates the logging role and group, and enables text invocation logging. Refuses to replace an existing, different Bedrock logging configuration. |
+| `existing` | The supplied example uses this mode. Set `log_group_name` to the group already receiving Bedrock invocation logs. | Verifies that text delivery is enabled for that group, adds the subscription, and leaves the logging configuration and logging role untouched. |
 
-Without a configuration file, the application defaults to `existing` mode and
-`/aws/bedrock/invocations`. It does not enable logging implicitly in that mode.
+The JSON example and the application without a configuration file both default
+to `existing` mode. A null `log_group_name` uses `/aws/bedrock/invocations` in
+that mode. It does not enable logging implicitly.
 
-Bedrock invocation logging is shared across an account and Region. Use
-`existing` mode when an account already has logging configured; it preserves
-existing S3 destinations and other delivery settings. The log group must have
-room for another subscription filter.
+**Managed mode changes the account-wide Bedrock invocation logging setting for
+the selected Region.** Logs capture full prompts and model responses from
+supported calls, including traffic outside this workload and potentially
+sensitive content. Complete the
+[data-handling review](../SECURITY.md#invocation-logging-and-sensitive-data)
+before enabling it: approve collection, retention, log-read access, and whether
+a customer-managed KMS key is needed.
+
+Use `existing` mode when an account already has logging configured; it preserves
+existing S3 destinations and other delivery settings. Review that group's
+retention, readers, and encryption with its owner. The log group must have room
+for another subscription filter.
 
 Use different stack names and metrics namespaces for parallel installations.
 Explicit resource names from the manual instructions are not adopted by the
@@ -103,7 +112,7 @@ infrastructure updates preserve the generated charts.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `logging_mode` | `existing` without a file | `managed` or `existing`, as described above. |
+| `logging_mode` | `existing` | `managed` or `existing`, as described above; the JSON example also uses `existing`. |
 | `log_group_name` | null | Managed: derive a name from the stack. Existing: `/aws/bedrock/invocations`. |
 | `metrics_namespace` | `Bedrock/PromptCaching` | Shared by the processor, generator, and stack alarms. Use a separate namespace for smoke stacks. Allows letters, digits, `_`, `.`, `/`, and `-`, up to 255 characters; `AWS/` is reserved. |
 | `workspace_metadata_key` | `team` | Invocation metadata key used for workspace metrics. |
@@ -114,6 +123,13 @@ infrastructure updates preserve the generated charts.
 | `alert_email` | null | Optional SNS email subscription; requires `alarm_models` and email confirmation. |
 | `request_threshold` | 1000 | Total requests across the configured alarm models per five-minute period. |
 | `hitrate_floor` | 50 | Per-model hit-rate floor, sustained for three five-minute periods. |
+
+The supplied [`config.example.json`](config.example.json) uses `existing` mode
+and requires a group already receiving text invocation logs. To choose
+`managed` explicitly, change `logging_mode` after the data-handling review and
+choose `log_retention_days` against your customer's retention policy: the default
+is 30 days and 1 day is available. Existing groups' retention is unchanged by the
+stack; check it separately.
 
 Dashboard discovery remains dynamic. Stack alarms cover the configured
 `alarm_models`; add model IDs and redeploy to extend coverage. The existing
@@ -175,8 +191,23 @@ and stack-owned alarms/SNS resources. Existing-mode logging is untouched.
 Managed-mode logging is disabled only if the configuration still matches the
 stack's settings; externally modified settings are preserved.
 
-All newly created log groups are retained. The managed Bedrock logging role,
-including its embedded log-write policy, is retained too, so preserved logging
-can still write to its destination. Delete retained groups and that role
-separately when they are no longer needed. The CDK bootstrap stack is separate
-and is not deleted by destroying this monitoring stack.
+`cdk destroy` retains all newly created log groups, including the invocation log
+group **and its full prompts and model responses**. Destroying the stack does
+not delete that content. The managed Bedrock logging role, including its embedded
+log-write policy, is retained too, so preserved logging can still write to its
+destination.
+
+If the content should be removed, record the `InvocationLogGroupName` stack
+output before destroy. Coordinate with the log group's owner and affected
+workloads, and disable or redirect any remaining Bedrock log delivery before
+explicitly deleting the group:
+
+```bash
+aws logs delete-log-group --log-group-name INVOCATION_LOG_GROUP --region REGION --profile PROFILE
+```
+
+Use the recorded group name and deployment Region/profile. This removes all
+streams and events in that group; separately remove S3/exported/downstream copies
+under the customer's deletion policy. Delete other retained groups and the
+logging role separately when no longer needed. The CDK bootstrap stack is
+separate and is not deleted by destroying this monitoring stack.
