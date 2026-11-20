@@ -4,8 +4,10 @@ import base64
 import gzip
 import json
 
+import pytest
+
 from bedrock_cache_monitor.bedrock_log_processor import (
-    extract_cache_usage, compute_hit_rate, workspace_of,
+    extract_cache_usage, compute_hit_rate, workspace_of, tenant_of,
     build_metric_data, iter_log_records, normalize_model_id,
 )
 
@@ -71,6 +73,48 @@ def test_hit_rate_computation():
 def test_workspace_from_request_metadata():
     assert workspace_of(_record(metadata={"team": "payments"})) == "payments"
     assert workspace_of(_record()) is None
+
+
+@pytest.mark.parametrize("key,dimension_of,other_key", [
+    ("team", workspace_of, "tenant"),
+    ("tenant", tenant_of, "team"),
+])
+@pytest.mark.parametrize("value", [
+    None, "", True, False, 42, 3.14, {}, {"name": "team"}, [], ["team"],
+    'team"one', "team'one", "a" * 2000, "a" * 65, "café", "团队",
+    "team\n", "team\t", "team\x00", "team\x1f", "team\x7f",
+    " team", "team ", "team\\one", "team,one",
+])
+def test_invalid_dimension_is_dropped_without_losing_valid_metrics(
+    key, dimension_of, other_key, value,
+):
+    record = _record(cache_read=900, cache_write=100,
+                     metadata={key: value, other_key: "valid-group"})
+    assert dimension_of(record) is None
+    expected = _record(cache_read=900, cache_write=100, metadata={other_key: "valid-group"})
+    assert build_metric_data(record) == build_metric_data(expected)
+
+
+@pytest.mark.parametrize("dimension_of,key", [
+    (workspace_of, "team"), (tenant_of, "tenant"),
+])
+@pytest.mark.parametrize("value", ["a", "a" * 64, "Team_1.alpha:prod/ops+cache@example-01"])
+def test_valid_dimension_keeps_its_exact_identifier(dimension_of, key, value):
+    assert dimension_of(_record(metadata={key: value})) == value
+
+
+@pytest.mark.parametrize("metadata", [None, False, True, 42, "team", [], ["team"]])
+def test_malformed_metadata_preserves_model_aggregates(metadata):
+    record = _record()
+    record["requestMetadata"] = metadata
+    assert workspace_of(record) is None
+    assert tenant_of(record) is None
+    assert build_metric_data(record) == build_metric_data(_record())
+
+
+def test_both_invalid_dimensions_preserve_model_aggregates():
+    record = _record(cache_read=900, metadata={"team": 'bad"team', "tenant": {"id": "bad"}})
+    assert build_metric_data(record) == build_metric_data(_record(cache_read=900))
 
 
 def test_build_metric_data_no_workspace_single_schema():
