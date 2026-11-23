@@ -38,7 +38,7 @@ report includes:
    python -m pytest
    ```
 
-5. Open a merge request against `main` with a clear description of what changed
+5. Open a pull request against `main` with a clear description of what changed
    and why.
 
 ## Guidelines
