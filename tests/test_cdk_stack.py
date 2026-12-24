@@ -24,6 +24,20 @@ def statements(result):
         yield from policy["Properties"]["PolicyDocument"]["Statement"]
 
 
+def bedrock_logging_role(result):
+    roles = result.find_resources("AWS::IAM::Role", {
+        "Properties": {
+            "AssumeRolePolicyDocument": {
+                "Statement": Match.array_with([Match.object_like({
+                    "Principal": {"Service": "bedrock.amazonaws.com"},
+                })]),
+            },
+        },
+    })
+    (role,) = roles.values()
+    return role
+
+
 def cloudwatch_grants(policy_statements):
     """Compare grants independently of statement grouping and CDK ARN tokens."""
     grants = set()
@@ -151,8 +165,7 @@ def test_managed_logging_destinations_are_retained_and_metric_permissions_are_sc
     invocation_group = next(value for value in result.find_resources("AWS::Logs::LogGroup").values()
                             if value["Properties"].get("LogGroupName") == "/aws/bedrock/TestMonitor/invocations")
     assert invocation_group["DeletionPolicy"] == "Retain"
-    logging_role = next(value for value in result.find_resources("AWS::IAM::Role").values()
-                        if "bedrock.amazonaws.com" in json.dumps(value))
+    logging_role = bedrock_logging_role(result)
     assert logging_role["DeletionPolicy"] == "Retain"
     assert "Policies" in logging_role["Properties"]
     result.has_resource_properties("AWS::IAM::Role", {
@@ -185,8 +198,7 @@ def test_managed_invocation_logs_use_the_imported_key_only(tmp_path, log_group_n
     result.resource_count_is("AWS::KMS::Key", 0)
     result.resource_count_is("AWS::KMS::Alias", 0)
 
-    logging_role = next(value for value in result.find_resources("AWS::IAM::Role").values()
-                        if "bedrock.amazonaws.com" in json.dumps(value))
+    logging_role = bedrock_logging_role(result)
     # Keep these permissions inline so the retained logging role can still deliver.
     key_statement = next(
         statement for policy in logging_role["Properties"]["Policies"]
