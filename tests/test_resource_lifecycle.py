@@ -12,7 +12,9 @@ from infra.handlers import resource_lifecycle as lifecycle
 ROLE = "arn:aws:iam::111111111111:role/test-logging"
 PROPERTIES = {"Mode": "managed", "LogGroupName": "/aws/bedrock/test", "RoleArn": ROLE}
 DESIRED = {"cloudWatchConfig": {"logGroupName": "/aws/bedrock/test", "roleArn": ROLE},
-           "textDataDeliveryEnabled": True}
+           "textDataDeliveryEnabled": True, "imageDataDeliveryEnabled": False,
+           "embeddingDataDeliveryEnabled": False, "videoDataDeliveryEnabled": False,
+           "audioDataDeliveryEnabled": False}
 
 
 def client(service):
@@ -36,23 +38,23 @@ def test_managed_create_enables_logging_with_the_sdk_request_shape(monkeypatch):
         stub.assert_no_pending_responses()
 
 
-def test_managed_create_preserves_an_existing_configuration():
+@pytest.mark.parametrize("current", [
+    {**DESIRED, "s3Config": {"bucketName": "existing-archive", "keyPrefix": "logs/"}},
+    {**DESIRED, "videoDataDeliveryEnabled": True},
+])
+def test_managed_create_preserves_an_existing_configuration(current):
     bedrock = client("bedrock")
     with Stubber(bedrock) as stub:
-        stub.add_response("get_model_invocation_logging_configuration",
-                          {"loggingConfig": {**DESIRED, "s3Config": {
-                              "bucketName": "existing-archive", "keyPrefix": "logs/",
-                          }}})
+        stub.add_response("get_model_invocation_logging_configuration", {"loggingConfig": current})
         with pytest.raises(ValueError, match="already has another"):
             lifecycle._logging(event(), bedrock)
         stub.assert_no_pending_responses()
 
 
-def test_create_retry_accepts_api_default_delivery_flags():
+def test_create_retry_accepts_text_only_readback():
     bedrock = client("bedrock")
     with Stubber(bedrock) as stub:
-        stub.add_response("get_model_invocation_logging_configuration",
-                          {"loggingConfig": {**DESIRED, "imageDataDeliveryEnabled": False}})
+        stub.add_response("get_model_invocation_logging_configuration", {"loggingConfig": DESIRED})
         lifecycle._logging(event(), bedrock)
         stub.assert_no_pending_responses()
 
@@ -69,6 +71,23 @@ def test_update_changes_only_the_configuration_previously_owned():
                               "logGroupName": updated["LogGroupName"], "roleArn": ROLE,
                           }}})
         lifecycle._logging(request, bedrock)
+        stub.assert_no_pending_responses()
+
+
+@pytest.mark.parametrize("current", [
+    {**DESIRED, "audioDataDeliveryEnabled": True},
+    {**DESIRED, "cloudWatchConfig": {
+        "logGroupName": "/aws/bedrock/another-group", "roleArn": ROLE,
+    }},
+])
+def test_managed_update_preserves_operator_changes(current):
+    bedrock = client("bedrock")
+    request = {**event("Update"), "OldResourceProperties": PROPERTIES,
+               "PhysicalResourceId": "test-stack/bedrock-logging"}
+    with Stubber(bedrock) as stub:
+        stub.add_response("get_model_invocation_logging_configuration", {"loggingConfig": current})
+        with pytest.raises(ValueError, match="already has another"):
+            lifecycle._logging(request, bedrock)
         stub.assert_no_pending_responses()
 
 

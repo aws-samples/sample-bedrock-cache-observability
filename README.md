@@ -96,6 +96,10 @@ their tenant tag and appears automatically — in the metrics and in the dropdow
 Run from the repository root. These examples use the AWS profile `sandbox` and
 Region `us-east-2`; replace them with your own values.
 
+Deploy one stack in each Region where your applications call `bedrock-runtime`.
+Each Region has its own Bedrock invocation logging configuration, CloudWatch log
+group, and subscription. Choose a logging mode for each Region.
+
 Install the dependencies and copy the deployment configuration:
 
 ```bash
@@ -110,17 +114,28 @@ Edit `infra/config.local.json` before deploying:
 
 - **Logging already enabled:** keep `logging_mode` as `existing` (the default)
   and set `log_group_name` to the group receiving Bedrock text invocation logs.
+  The stack verifies text delivery to the group and subscribes to it.
 - **Enable logging with CDK:** set `logging_mode` to `managed` and leave
-  `log_group_name` as null to create a log group. Choose `log_retention_days`
-  for your retention policy; the default is 30 days.
+  `log_group_name` as null to create a log group. Managed mode enables text
+  delivery and explicitly disables image, embedding, video, and audio delivery.
+  On deployment, it refuses to replace a different active logging configuration.
+  Choose `log_retention_days` for your retention policy. The default is 30 days.
+
+In `managed` mode, CDK grants the lifecycle Lambda's execution role
+`bedrock:PutModelInvocationLoggingConfiguration` and
+`bedrock:DeleteModelInvocationLoggingConfiguration`. Both actions apply to the
+account's logging configuration in the selected Region and require
+`Resource: "*"` in IAM. In `existing` mode, the role only needs Bedrock read
+access to the logging configuration. [Bedrock IAM actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html)
 
 Preview and deploy with the CDK wrapper. Bootstrap is needed once per
 account/Region:
 
-> **Account-wide prompt logging:** `managed` mode changes the account-wide
-> Bedrock invocation logging setting for the selected Region. It captures full
-> prompts and model responses from supported calls, including traffic outside
-> this workload and potentially sensitive content. Complete the
+> **Account-wide prompt logging.** `managed` mode changes Bedrock invocation
+> logging for the selected account and Region. The log group can
+> store full prompts and model responses from supported `bedrock-runtime` calls
+> outside this workload, including calls from other teams and pipelines. Logs
+> can contain sensitive content. Complete the
 > [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data),
 > including retention, log-read access, and encryption, before enabling it.
 
@@ -173,8 +188,8 @@ for the helpers. For local use without the test tools, install with
 `python -m pip install -e .` instead.
 
 GitHub Actions runs the tests on pushes and pull requests, installing
-`.[dev,infra]` to include the CDK synthesis checks. The live AWS smoke test
-requires a separate explicit opt-in and does not run in this workflow.
+`.[dev,infra]` to include the CDK synthesis checks. The live AWS tests require
+separate opt-ins. [Live test setup](infra/README.md#tests)
 
 Build a dashboard locally without calling AWS:
 
@@ -214,10 +229,17 @@ package-qualified name shown below along with its code archive.
 
 ### 1. Create the log group + enable Bedrock invocation logging
 
-> **Account-wide prompt logging:** enabling Bedrock invocation logging changes
-> the account-wide setting for the selected Region. It captures full prompts
-> and model responses from supported calls, including traffic outside this
-> workload and potentially sensitive content. Complete the
+The identity running the manual AWS CLI commands needs
+`bedrock:PutModelInvocationLoggingConfiguration` to enable delivery and
+`bedrock:DeleteModelInvocationLoggingConfiguration` to disable it during
+cleanup. Both actions require `Resource: "*"` in IAM and apply to the account's
+logging configuration in the selected Region.
+
+> **Account-wide prompt logging.** Enabling Bedrock invocation logging changes
+> the setting for the selected account and Region. The log group can store
+> full prompts and model responses from supported `bedrock-runtime` calls
+> outside this workload, including calls from other teams and pipelines. Logs
+> can contain sensitive content. Complete the
 > [data-handling review](SECURITY.md#invocation-logging-and-sensitive-data)
 > and configure log retention and access before enabling logging.
 
@@ -230,12 +252,19 @@ aws iam create-role --role-name BedrockInvocationLoggingRole \
 aws iam put-role-policy --role-name BedrockInvocationLoggingRole \
   --policy-name WriteInvocationLogs --policy-document file://policies/iam_bedrock_logging_policy.json
 
-# Turn logging ON. The `cloudWatchConfig` block = "CloudWatch Logs" destination
-# (required for our subscription filter). `textDataDeliveryEnabled` = the "Text"
-# data type. To ALSO archive to S3 ("Both"), add an "s3Config" block — but
-# CloudWatch is the one this solution reads from; S3-only would NOT work.
+# Enable text-only delivery to the CloudWatch Logs subscription's log group.
 aws bedrock put-model-invocation-logging-configuration --region REGION \
-  --logging-config '{"cloudWatchConfig":{"logGroupName":"/aws/bedrock/invocations","roleArn":"arn:aws:iam::ACCOUNT_ID:role/BedrockInvocationLoggingRole"},"textDataDeliveryEnabled":true}'
+  --logging-config '{
+    "cloudWatchConfig": {
+      "logGroupName": "/aws/bedrock/invocations",
+      "roleArn": "arn:aws:iam::ACCOUNT_ID:role/BedrockInvocationLoggingRole"
+    },
+    "textDataDeliveryEnabled": true,
+    "imageDataDeliveryEnabled": false,
+    "embeddingDataDeliveryEnabled": false,
+    "videoDataDeliveryEnabled": false,
+    "audioDataDeliveryEnabled": false
+  }'
 ```
 
 ### 2. Deploy Lambda 1 — the log processor
@@ -495,7 +524,14 @@ and processing/log volume; review the costs and cap before expanding traffic.
 
 ## Metrics reference
 
-Namespace **`Bedrock/PromptCaching`**, published by the log processor:
+The log processor publishes metrics under **`Bedrock/PromptCaching`** by default.
+
+The processor reads token counts from the invocation log's `input` and `output`
+objects across Converse, ConverseStream, InvokeModel,
+InvokeModelWithResponseStream, and the OpenAI-compatible Chat Completions and
+Responses APIs on `bedrock-runtime`. The metrics work when Bedrock omits
+request or response bodies, including bodies larger than 100 KB when no S3
+destination for large data is configured.
 
 | Metric | Meaning |
 |--------|---------|
@@ -508,6 +544,9 @@ Namespace **`Bedrock/PromptCaching`**, published by the log processor:
 Each is published under `[ModelId]`, and — when tagged — also `[ModelId,
 Workspace]`, `[Tenant]`, and `[ModelId, Tenant]`, so you can group by model,
 workspace, or tenant without double-counting.
+
+`SkippedLogRecords` counts malformed invocation records skipped by the processor.
+Use `Sum` on this metric, which has no dimensions.
 
 **Raw vs. calculated:** Bedrock natively emits raw token *counts* (under
 `AWS/Bedrock`); this project computes the *rates and ratios* (hit rate, read
@@ -567,14 +606,61 @@ bodies in the invocation log group for these segments.
 
 ---
 
+## Optimization and security tightening features
+
+The following improvements are recommended for future deployments.
+
+### Optimization
+
+- **Use token-weighted cache hit rates.** Compute
+  `100 × SUM(read) / (SUM(read) + SUM(write) + SUM(uncached))` over the same
+  period and dimensions in charts and alarms. If retaining the per-request
+  metric, omit samples with zero input tokens. Track rejected invocations
+  separately from cache observations. [CloudWatch metric math](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html)
+- **Reduce custom metric series.** Use native `AWS/Bedrock` metrics for
+  model-level counts, derive hit rates with metric math, and drop custom
+  `OutputTokens` where unused. Keep one tenant dimension set. Use
+  `[ModelId, Tenant]` when model detail is required, or `[Tenant]` for tenant
+  totals alone. At eight models and 100 tenants with no workspace metrics,
+  the sample publishes 5,448 series (about $1,630 per month). These changes
+  reduce the count to 3,200 (about $960), or 400 with `[Tenant]` (about $120).
+  These estimates assume $0.30 per metric-month in `us-east-1`. For high tenant
+  cardinality, compare the cost of OpenTelemetry metrics billed by ingested
+  volume and queried with PromQL. [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/)
+
+### Security tightening
+
+- **Restrict invocation-log readers.** Limit CloudWatch Logs read and
+  query access to approved roles. Where applicable, enforce the restriction with
+  a service control policy or permissions boundary that denies
+  `logs:GetLogEvents`, `logs:FilterLogEvents`, and `logs:StartQuery` on the group
+  for other principals. Scope `kms:Decrypt` in the key policy to the required
+  CloudWatch Logs service principal and approved roles. [CloudWatch Logs permissions](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/permissions-reference-cwl.html)
+- **Require customer-managed encryption.** Require `kms_key_arn` before
+  deploying in `managed` mode. In `existing` mode, verify the connected group
+  has a customer-managed KMS key and warn if the key is absent. [CDK encryption setup](infra/README.md#customer-managed-encryption-for-invocation-logs)
+- **Shorten invocation-log retention.** Set retention to 1–7 days for
+  metric extraction, or use a longer period agreed with the data owner for
+  audit needs. Set retention explicitly on manually created log groups and
+  review the policy on existing groups. [CloudWatch Logs retention](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html)
+- **Validate tenant and workspace tags at a trusted boundary.** Treat
+  request metadata as caller-controlled. Use an allowlist of opaque identifiers
+  or emit an HMAC of the validated ID, and reject values containing `@` or `+`
+  to reduce the risk of publishing email addresses in metrics. For trusted
+  attribution, map the Bedrock-recorded `identity.arn` to an approved tenant ID
+  or use an HMAC of the ARN with a trusted mapping. Role session names can
+  contain personal information. [Bedrock request metadata guidance](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html)
+
+---
+
 ## Cleanup
 
 For a CDK deployment, use `scripts/deploy.sh destroy` with the same configuration,
 stack name, Region, and profile used to deploy. This runs `cdk destroy`, which
-**retains the invocation log group and its full prompts and model responses**;
-destroying the stack does not delete that content. Existing-mode logging and its
-log group are untouched. See [the CDK guide](infra/README.md#destroy) for logging
-ownership and other retained resources.
+**retains the invocation log group and its full prompts and model responses**.
+Destroying the stack disables managed invocation logging when its active settings
+still match the stack's configuration. See [the CDK guide](infra/README.md#destroy)
+for logging ownership and other retained resources.
 
 If that content should be removed, explicitly delete the invocation log group
 after checking with its owner that other workloads no longer need it and any
@@ -610,9 +696,9 @@ schedule; see the [billing and retention caveat](#notes--caveats).
 
 ## Notes & caveats
 
-- **Region-scoped.** Metrics and dashboards live in one Region. For multi-Region
-  traffic, deploy per Region, or funnel all Regions' `PutMetricData` to one
-  "metrics home" Region (add a `Region` dimension to slice within it).
+- **Region-scoped.** Each dashboard shows metrics from its stack's Region. For
+  a central view, customize the regional processors to publish to one metrics
+  Region and add a `Region` dimension.
 - **Coverage.** `bedrock-runtime` calls are logged (incl. OpenAI Responses on the
   runtime endpoint). Traffic sent only through `bedrock-mantle` is not.
 - **Cost at scale.** For each of the six metric names, CloudWatch treats a unique
