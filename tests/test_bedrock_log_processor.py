@@ -21,46 +21,53 @@ def test_normalize_model_id_strips_arn():
 
 def _record(cache_read=0, cache_write=0, uncached=100, output=50,
             model="anthropic.claude-sonnet-4-20250514-v1:0", metadata=None):
-    usage = {"inputTokens": uncached, "outputTokens": output}
-    if cache_read:
-        usage["cacheReadInputTokens"] = cache_read
-    if cache_write:
-        usage["cacheWriteInputTokens"] = cache_write
     rec = {
         "schemaType": "ModelInvocationLog",
         "modelId": model,
-        "input": {"inputTokenCount": uncached},
-        "output": {"outputBodyJson": {"usage": usage}, "outputTokenCount": output},
+        "input": {"inputTokenCount": uncached, "cacheReadInputTokenCount": cache_read,
+                  "cacheWriteInputTokenCount": cache_write},
+        "output": {"outputTokenCount": output},
     }
     if metadata:
         rec["requestMetadata"] = metadata
     return rec
 
 
-def test_extract_reads_nested_cache_tokens():
-    u = extract_cache_usage(_record(cache_read=900, cache_write=100, uncached=20))
-    assert u == {"cacheRead": 900, "cacheWrite": 100, "uncachedInput": 20, "output": 50}
+@pytest.mark.parametrize("operation,body", [
+    ("Converse", {"usage": {"inputTokens": 300, "cacheReadInputTokens": 300}}),
+    ("ConverseStream", {"usage": {"outputTokens": 300, "cacheWriteInputTokens": 300}}),
+    ("InvokeModel", {"usage": {"cache_read_input_tokens": 300, "cache_creation_input_tokens": 300}}),
+    ("InvokeModelWithResponseStream", [
+        {"type": "message_start", "message": {"usage": {"input_tokens": 300}}},
+        {"type": "message_delta", "usage": {"output_tokens": 300}},
+    ]),
+    ("ChatCompletions", {"usage": {"prompt_tokens_details": {"cached_tokens": 300}}}),
+    ("Responses", {"usage": {"input_tokens_details": {"cached_tokens": 300}}}),
+    ("InvokeModel", "serialized response"),
+    ("InvokeModel", None),
+])
+def test_extract_uses_log_count_fields_across_api_body_shapes(operation, body):
+    record = _record(cache_read=900, cache_write=100, uncached=20)
+    record["operation"] = operation
+    if body is not None:
+        record["output"]["outputBodyJson"] = body
+    usage = extract_cache_usage(record)
+    assert usage == {"cacheRead": 900, "cacheWrite": 100, "uncachedInput": 20, "output": 50}
 
 
-def test_extract_falls_back_to_top_level_input_count():
-    # No usage.inputTokens -> use input.inputTokenCount.
-    rec = {
-        "schemaType": "ModelInvocationLog",
-        "modelId": "m",
-        "input": {"inputTokenCount": 42},
-        "output": {"outputBodyJson": {"usage": {"outputTokens": 7}},
-                   "outputTokenCount": 7},
-    }
-    u = extract_cache_usage(rec)
-    assert u["uncachedInput"] == 42
-    assert u["output"] == 7
-
-
-def test_extract_handles_missing_usage_gracefully():
+def test_extract_handles_missing_cache_counts_gracefully():
     rec = {"schemaType": "ModelInvocationLog", "modelId": "m",
            "input": {"inputTokenCount": 10}, "output": {"outputTokenCount": 5}}
     u = extract_cache_usage(rec)
     assert u == {"cacheRead": 0, "cacheWrite": 0, "uncachedInput": 10, "output": 5}
+
+
+def test_extract_treats_missing_and_invalid_counts_as_zero():
+    record = {"input": {"inputTokenCount": -1, "cacheReadInputTokenCount": float("inf"),
+                        "cacheWriteInputTokenCount": 2**361}, "output": None}
+    assert extract_cache_usage(record) == {
+        "cacheRead": 0, "cacheWrite": 0, "uncachedInput": 0, "output": 0,
+    }
 
 
 def test_hit_rate_computation():
@@ -139,9 +146,12 @@ def test_build_metric_data_skips_records_without_model():
 
 def test_iter_log_records_parses_cloudwatch_logs_event():
     payload = {"logEvents": [
-        {"message": json.dumps(_record(cache_read=5))},
+        None,                                         # skipped
+        {"message": [1, 2]},                          # skipped
         {"message": "not json"},                       # skipped
+        {"message": "[1, 2]"},                         # skipped
         {"message": json.dumps({"schemaType": "Other"})},  # skipped
+        {"message": json.dumps(_record(cache_read=5))},
     ]}
     gz = gzip.compress(json.dumps(payload).encode())
     event = {"awslogs": {"data": base64.b64encode(gz).decode()}}

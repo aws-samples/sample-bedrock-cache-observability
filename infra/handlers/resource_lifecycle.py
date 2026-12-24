@@ -31,6 +31,10 @@ def _desired(properties):
             "roleArn": properties["RoleArn"],
         },
         "textDataDeliveryEnabled": True,
+        "imageDataDeliveryEnabled": False,
+        "embeddingDataDeliveryEnabled": False,
+        "videoDataDeliveryEnabled": False,
+        "audioDataDeliveryEnabled": False,
     }
 
 
@@ -59,8 +63,8 @@ def _logging(event, client):
     result = {"PhysicalResourceId": physical_id}
     if request_type == "Delete" and physical_id != owned_id:
         return result
-    old_properties = event.get("OldResourceProperties", properties)
-    if request_type == "Update" and old_properties.get("Mode") != properties["Mode"]:
+    previous_properties = event.get("OldResourceProperties", properties)
+    if request_type == "Update" and previous_properties.get("Mode") != properties["Mode"]:
         raise ValueError("logging_mode cannot change on an existing stack; use a new stack.")
     if request_type == "Delete" and properties["Mode"] == "existing":
         return result
@@ -71,17 +75,20 @@ def _logging(event, client):
             raise ValueError("Enable Bedrock text invocation logging to the existing log group first.")
         return result
 
+    current = _normalized(current)
     desired = _desired(properties)
+    matches_desired = current == _normalized(desired)
     if request_type == "Delete":
-        if _normalized(current) == _normalized(desired):
+        if matches_desired:
             client.delete_model_invocation_logging_configuration()
         # Preserve settings that another operator modified after deployment.
         return result
 
-    previous = _desired(old_properties)
-    if current and _normalized(current) not in (_normalized(desired), _normalized(previous)):
+    matches_previous = (request_type == "Update" and physical_id == owned_id
+                        and current == _normalized(_desired(previous_properties)))
+    if current and not (matches_desired or matches_previous):
         raise ValueError("Bedrock invocation logging already has another configuration; use existing mode.")
-    if _normalized(current) != _normalized(desired):
+    if not matches_desired:
         _put_logging(client, desired)
     return result
 

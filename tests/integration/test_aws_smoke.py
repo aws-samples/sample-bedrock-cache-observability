@@ -70,10 +70,9 @@ def test_deployed_log_subscription_publishes_metrics_and_refreshes_dashboard(req
             outputs["WorkspaceMetadataKey"]: workspace,
             outputs["TenantMetadataKey"]: tenant,
         },
-        "output": {"outputBodyJson": {"usage": {
-            "inputTokens": 100, "outputTokens": 50,
-            "cacheReadInputTokens": 800, "cacheWriteInputTokens": 100,
-        }}},
+        "input": {"inputTokenCount": 100, "cacheReadInputTokenCount": 800,
+                  "cacheWriteInputTokenCount": 100},
+        "output": {"outputTokenCount": 50},
     }
     invocation_message = json.dumps(record)
     # Exercise the deployed pattern with AWS's filter engine before testing delivery.

@@ -39,7 +39,7 @@ def test_discovery_skips_unsafe_historical_workspace_and_tenant_values(monkeypat
         stub.assert_no_pending_responses()
 
 
-def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeypatch):
+def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeypatch, caplog):
     cloudwatch = boto3.client("cloudwatch", region_name="us-east-2",
                              aws_access_key_id="testing", aws_secret_access_key="testing")
     namespace = "Smoke/PromptCache"
@@ -52,11 +52,13 @@ def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeyp
     monkeypatch.setattr(boto3, "client", lambda *args, **kwargs: cloudwatch)
     record = {
         "schemaType": "ModelInvocationLog", "modelId": "test-model",
+        "operation": "InvokeModelWithResponseStream",
         "requestMetadata": {"workspace": "test-workspace", "customer": "test-tenant"},
-        "output": {"outputBodyJson": {"usage": {
-            "inputTokens": 100, "outputTokens": 50,
-            "cacheReadInputTokens": 800, "cacheWriteInputTokens": 100,
-        }}},
+        "input": {"inputTokenCount": 100, "cacheReadInputTokenCount": 800,
+                  "cacheWriteInputTokenCount": 100},
+        "output": {"outputTokenCount": 50, "outputBodyJson": [
+            {"type": "message_delta", "usage": {"output_tokens": 50}},
+        ]},
     }
     dimensions = [
         [{"Name": "ModelId", "Value": "test-model"}],
@@ -73,6 +75,7 @@ def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeyp
         {"MetricName": name, "Value": value, "Unit": unit, "Dimensions": dims}
         for name, (value, unit) in values.items() for dims in dimensions
     ]
+    expected_metrics.append({"MetricName": "SkippedLogRecords", "Value": 2, "Unit": "Count"})
     # Keep the runtime's schema check even though the subscription filters upstream.
     unrelated = [
         {**record, "schemaType": "Other"},
@@ -80,8 +83,13 @@ def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeyp
         {key: value for key, value in record.items() if key != "schemaType"},
         {"nested": record},
     ]
+    malformed = [
+        {**record, "requestId": "bad-output", "operation": "InvokeModel",
+         "output": ["sensitive-payload"]},
+        {**record, "requestId": "bad-model", "modelId": {"id": "sensitive-model"}},
+    ]
     payload = {"logEvents": [
-        {"message": json.dumps(item)} for item in [record, *unrelated]
+        {"message": json.dumps(item)} for item in [*malformed, record, *unrelated]
     ]}
     event = {"awslogs": {"data": base64.b64encode(gzip.compress(json.dumps(payload).encode())).decode()}}
     body = generator.build_dashboard_body(["test-model"], ["test-workspace"], "us-east-2",
@@ -95,8 +103,12 @@ def test_subscription_payload_flows_into_metrics_discovery_and_dashboard(monkeyp
         ]}, {"Namespace": namespace, "MetricName": "CacheHitRate"})
         stub.add_response("put_dashboard", {"DashboardValidationMessages": []},
                           {"DashboardName": "smoke-dashboard", "DashboardBody": json.dumps(body)})
-        assert processor.lambda_handler(event) == {"records": 1, "datapoints": 24}
+        assert processor.lambda_handler(event) == {"records": 3, "datapoints": 25}
         assert generator.lambda_handler({}) == {
             "deployed": True, "models": 1, "workspaces": 1, "tenants": 1, "warnings": [],
         }
         stub.assert_no_pending_responses()
+    assert "bad-output" in caplog.text
+    assert "InvokeModel" in caplog.text
+    assert "bad-model" in caplog.text
+    assert "sensitive-" not in caplog.text

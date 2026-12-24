@@ -43,7 +43,7 @@ Choose the mode before the first deployment:
 
 | Mode | Configuration | Behavior |
 |------|---------------|----------|
-| `managed` | Explicitly set `logging_mode` to `managed` after the data-handling review below. Leave `log_group_name` null to create `/aws/bedrock/<stack-name>/invocations`. | Creates the logging role and group, and enables text invocation logging. Refuses to replace an existing, different Bedrock logging configuration. |
+| `managed` | Explicitly set `logging_mode` to `managed` after the data-handling review below. Leave `log_group_name` null to create `/aws/bedrock/<stack-name>/invocations`. | Creates the logging role and group, enables text delivery, and disables image, embedding, video, and audio delivery. Refuses to replace an existing, different Bedrock logging configuration. |
 | `existing` | The supplied example uses this mode. Set `log_group_name` to the group already receiving Bedrock invocation logs. | Verifies that text delivery is enabled for that group, adds the subscription, and leaves the logging configuration and logging role untouched. |
 
 The JSON example and the application without a configuration file both default
@@ -288,6 +288,20 @@ The test identity needs: CloudFormation stack reads; Lambda configuration reads
 and generator invocation; EventBridge rule/target reads; CloudWatch metric and
 dashboard reads; and `logs:TestMetricFilter`, subscription reads, log-stream
 creation, event writes, and deletion in the test invocation log group.
+
+The opt-in Bedrock logging lifecycle test sends the custom resource's Create
+and Delete events directly to its handler. It verifies all five delivery flags
+against the Bedrock API and checks that logging is disabled after Delete. Run
+it in a dedicated sandbox account and Region with invocation logging disabled
+and no other Bedrock traffic. Supply a test log group and a Bedrock logging role
+that can write to it. The test identity needs the Bedrock logging configuration
+get, put, and delete permissions and `iam:PassRole` for the logging role.
+
+```bash
+AWS_PROFILE=sandbox RUN_AWS_LOGGING_LIFECYCLE=1 LOGGING_TEST_REGION=us-east-2 \
+  LOGGING_TEST_GROUP=/aws/bedrock/lifecycle-test LOGGING_TEST_ROLE_ARN=ROLE_ARN \
+  python -m pytest tests/integration/test_aws_logging_lifecycle.py -v
+```
 
 ## Destroy
 

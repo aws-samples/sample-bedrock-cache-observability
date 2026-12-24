@@ -25,10 +25,9 @@ def record(workspace=None, tenant=None, model="test-model"):
         "schemaType": "ModelInvocationLog",
         "modelId": model,
         "requestMetadata": {"team": workspace, "tenant": tenant},
-        "output": {"outputBodyJson": {"usage": {
-            "cacheReadInputTokens": 800, "cacheWriteInputTokens": 100,
-            "inputTokens": 100, "outputTokens": 50,
-        }}},
+        "input": {"inputTokenCount": 100, "cacheReadInputTokenCount": 800,
+                  "cacheWriteInputTokenCount": 100},
+        "output": {"outputTokenCount": 50},
     }
 
 
